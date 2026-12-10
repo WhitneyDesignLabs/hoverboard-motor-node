@@ -212,7 +212,7 @@ then, the node's 500 ms dead-man stops it. That is the safe outcome, but it ends
 ### End setup mode while driving delayed the brake about 160 ms
 
 Taking the access point down held the main loop for about 160 ms. The duty was already 0, but the brake came on
-about 160 ms late. Fixed in firmware v2.3: duty 0 and the brake first, the access point down after; brake on 1-7 ms
+about 160 ms late. Fixed in firmware v2.3: duty 0 and the brake first, the access point down after; brake on 1-6 ms
 after the stop in 6 tries (simulated wheel; [test-results.md](test-results.md#firmware-v23-december-2026)).
 
 ### The S3's USB serial can drop characters

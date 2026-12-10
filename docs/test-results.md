@@ -558,8 +558,8 @@ access point goes down once the wheel is still (or after `brake_max_ms`).
 
 | Check (wheel at +0.5 turns/s) | Brake on after the stop |
 |---|---|
-| End setup mode, on the page | 7 ms, 5 ms |
-| `wifi off` over USB (2 runs each, 2 test runs) | 6, 5, 1, 1 ms |
+| End setup mode, on the page (2 test runs) | 3 ms, 4 ms |
+| `wifi off` over USB (2 each in 2 test runs) | 6, 5, 1, 1 ms |
 | Before this change (v2.2) | about 160 ms |
 
 **iBUS speed-range channel** (frames injected into the receiver input; throttle at about +0.48 of top speed, top
