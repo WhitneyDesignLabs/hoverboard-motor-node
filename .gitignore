@@ -1,0 +1,6 @@
+node_modules/
+pcb/build/out/
+pcb/build/out-src/
+__pycache__/
+*.pyc
+.venv/

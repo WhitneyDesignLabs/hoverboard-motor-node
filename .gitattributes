@@ -1,0 +1,4 @@
+*.stl binary
+*.png binary
+*.zip binary
+*.kicad_pcb text eol=lf

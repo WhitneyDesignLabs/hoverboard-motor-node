@@ -1,0 +1,16 @@
+{
+  "name": "hoverboard-motor-node-pcb",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Builds the node board from its tscircuit source: circuit.json, Gerbers + drill, KiCad board.",
+  "scripts": {
+    "build": "tsx build.tsx ../node-board-v1E.circuit.tsx out"
+  },
+  "dependencies": {
+    "tscircuit": "0.0.3328",
+    "circuit-json-to-gerber": "0.0.128",
+    "circuit-json-to-kicad": "0.0.284",
+    "tsx": "4.23.15"
+  }
+}

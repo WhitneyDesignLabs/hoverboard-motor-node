@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WDL node</title>
+<!-- node-fw-v2 setup page (Task 59). One self-contained file: nothing is fetched from anywhere but this node.
+     Built into the firmware gzipped by tools/build_page.py (src/page_gz.h). Every setting, label and explanation
+     comes from the node (/api/cfg); this file holds no list of settings. -->
+<style>
+:root{--bg:#f4f5f7;--card:#fff;--ink:#1d2330;--mut:#5d6675;--line:#dde1e7;--acc:#1f6feb;--ok:#1a7f37;--bad:#c62828;--warn:#9a6700;--warnbg:#fff4d6;--badbg:#fde8e8}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:980px;margin:0 auto;padding:10px 10px 90px}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin:10px 0}
+h2{font-size:15px;margin:0 0 8px;color:var(--mut);text-transform:uppercase;letter-spacing:.04em}
+button{font:inherit;border:1px solid var(--line);background:#fff;border-radius:7px;padding:7px 12px;cursor:pointer}
+button:hover{border-color:var(--acc)}
+button.pri{background:var(--acc);border-color:var(--acc);color:#fff}
+button.dan{color:var(--bad);border-color:#e7b4b4}
+button:disabled{opacity:.45;cursor:not-allowed}
+input,select{font:inherit;padding:6px 8px;border:1px solid #c5ccd6;border-radius:6px;background:#fff;min-width:0}
+/* header */
+header{background:#16202e;color:#fff}
+.hd{max-width:980px;margin:0 auto;padding:10px;display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center}
+.hd h1{font-size:20px;margin:0;flex:1 1 auto}
+.hd .sub{color:#aab4c3;font-size:13px;width:100%;order:3}
+.link{display:inline-flex;align-items:center;gap:6px;font-size:13px}
+.dot{width:12px;height:12px;border-radius:50%;background:#888}
+.dot.ok{background:#2ecc71;box-shadow:0 0 6px #2ecc71}.dot.bad{background:#ff5252;box-shadow:0 0 6px #ff5252}
+.hd button{background:#24324a;color:#fff;border-color:#3a4c6b}
+.hd .left{font-size:13px;color:#cfd8e3}
+/* dashboard */
+#fault{display:none;background:var(--bad);color:#fff;font-weight:700;font-size:17px;padding:10px 12px;border-radius:8px;margin-bottom:10px}
+#note{display:none;background:var(--warnbg);color:var(--warn);padding:7px 10px;border-radius:7px;margin-bottom:10px}
+.spd{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.spd .big{font-size:48px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1}
+.spd .u{color:var(--mut)}
+.bar{position:relative;height:16px;background:#e9edf2;border-radius:8px;margin:10px 0 4px;overflow:hidden}
+.bar .mid{position:absolute;left:50%;top:0;bottom:0;width:2px;background:#9aa5b5}
+.bar .fill{position:absolute;top:0;bottom:0;background:var(--acc)}
+.barl{display:flex;justify-content:space-between;color:var(--mut);font-size:12px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px;margin-top:10px}
+.tile{border:1px solid var(--line);border-radius:8px;padding:6px 9px}
+.tile .k{color:var(--mut);font-size:12px}.tile .v{font-size:18px;font-weight:600}
+.v.on{color:var(--bad)}.v.yes{color:var(--ok)}
+/* inputs */
+.rows{display:grid;grid-template-columns:minmax(120px,38%) 1fr;gap:6px 12px;align-items:center}
+.rows .k{color:var(--mut)}
+.mini{height:10px;background:#e9edf2;border-radius:5px;overflow:hidden;margin-top:3px}.mini div{height:100%;background:var(--acc)}
+table.ch{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+table.ch td,table.ch th{text-align:left;padding:4px 6px;border-bottom:1px solid var(--line)}
+table.ch th{color:var(--mut);font-weight:500;font-size:13px}
+.good{color:var(--ok);font-weight:600}.lost{color:var(--bad);font-weight:700}
+/* drive panel */
+.warnbox{background:var(--badbg);color:var(--bad);border-radius:7px;padding:8px 10px;font-weight:600;margin-bottom:10px}
+.armrow{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px}
+.arm{display:inline-flex;align-items:center;gap:8px;font-weight:700;font-size:18px;cursor:pointer;user-select:none}
+.arm input{width:26px;height:26px}
+.sl{display:flex;align-items:center;gap:10px}
+.sl input{flex:1;height:34px}
+.sval{font-size:20px;font-weight:700;font-variant-numeric:tabular-nums}
+.bigb{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
+.bigb button{font-size:24px;font-weight:800;padding:18px 0;border-radius:10px;color:#fff}
+#stop{background:#c62828;border-color:#c62828}#brakeb{background:#b45309;border-color:#b45309}
+#drivep.off .dctl{opacity:.45}
+#dstate.armed{color:var(--ok);font-weight:700}
+/* settings */
+.tabs{display:flex;gap:4px;margin-bottom:8px}
+.tabs button{border-radius:7px 7px 0 0;border-bottom:none}
+.tabs button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
+#savebar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 10px;border-radius:8px;background:#eef6ee;color:var(--ok);margin-bottom:8px}
+#savebar.dirty{background:var(--warnbg);color:var(--warn);font-weight:600}
+#floatsave{display:none;position:fixed;left:50%;transform:translateX(-50%);bottom:12px;z-index:9;background:#fff;border:2px solid var(--warn);border-radius:10px;padding:8px 12px;box-shadow:0 4px 18px rgba(0,0,0,.18);color:var(--warn);font-weight:600;white-space:nowrap}
+.grp{border:1px solid var(--line);border-radius:9px;margin:8px 0;background:#fbfcfd}
+.grp>summary,.grp>.gt{padding:9px 12px;font-weight:600;cursor:pointer;list-style:none}
+.grp>summary::-webkit-details-marker{display:none}
+.grp>summary:before{content:"\25B8  ";color:var(--mut)}.grp[open]>summary:before{content:"\25BE  "}
+.grp .gb{color:var(--mut);font-size:13px;padding:0 12px 4px}
+.set{padding:9px 12px;border-top:1px solid var(--line);display:grid;grid-template-columns:minmax(150px,40%) 1fr;gap:4px 14px}
+.set .lab{font-weight:600}
+.set .meta{color:var(--mut);font-size:12px;font-weight:400}
+.set .ctl{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.set .ctl input,.set .ctl select{flex:1 1 140px;max-width:340px}
+.set .unit{color:var(--mut);font-size:13px}
+.set .help{grid-column:1/-1;display:none;background:#f1f5fb;border-radius:6px;padding:7px 9px;font-size:14px}
+.set.showhelp .help{display:block}
+.set .err{grid-column:1/-1;color:var(--bad);font-size:14px;font-weight:600}
+.set .err:empty{display:none}
+.set .lock{grid-column:1/-1;color:var(--warn);font-size:13px;display:none}
+.set.locked .lock{display:block}
+.set .choice{grid-column:2;color:var(--mut);font-size:13px}
+.qi{border-radius:50%;width:22px;height:22px;padding:0;font-size:13px;line-height:20px;margin-left:6px;color:var(--acc)}
+.chg{display:none;color:var(--warn);font-size:12px;margin-left:4px}
+.set.changed .chg{display:inline}
+.set.changed .lab .nm{color:var(--warn)}
+.rig{font-size:11px;background:var(--badbg);color:var(--bad);border-radius:4px;padding:1px 5px;margin-left:6px;font-weight:600}
+.def{font-size:12px;padding:3px 8px;margin-left:4px}
+.flash{animation:fl .9s}@keyframes fl{from{background:#d8f5dd}to{background:transparent}}
+/* files, log */
+.line{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0}
+#log{font:12px/1.35 ui-monospace,Consolas,monospace;background:#101820;color:#cde8cf;border-radius:7px;padding:8px;max-height:340px;overflow:auto;white-space:pre-wrap}
+#log .c{color:#8fc8ff}#log .t{color:#7d8896}#log .r{color:#ffb4b4}
+summary.lh{cursor:pointer;font-weight:600;color:var(--mut);text-transform:uppercase;letter-spacing:.04em;font-size:15px}
+.muted{color:var(--mut);font-size:13px}
+@media (max-width:560px){
+ .set{grid-template-columns:1fr}.set .choice{grid-column:1}
+ .rows{grid-template-columns:1fr 1fr}
+ .spd .big{font-size:40px}
+ .hd h1{font-size:18px}
+}
+</style></head>
+<body>
+<header><div class="hd">
+ <h1 id="title">WDL node</h1>
+ <span class="link"><span class="dot" id="dot"></span><span id="linkt">connecting</span></span>
+ <span class="left" id="left"></span>
+ <button id="identify" title="Flash this node's LED white for 10 s">IDENTIFY</button>
+ <button id="endsetup">End setup mode</button>
+ <div class="sub" id="sub"></div>
+</div></header>
+<main>
+<section id="dash">
+ <div id="fault"></div><div id="note"></div>
+ <div class="spd"><span class="big" id="spd">-</span><span class="u">turns/s</span><span class="u" id="rpm"></span><span class="u" id="spdw"></span></div>
+ <div class="bar"><div class="mid"></div><div class="fill" id="sbar"></div></div>
+ <div class="barl"><span id="barl"></span><span id="barm">0</span><span id="barr"></span></div>
+ <div class="tiles">
+  <div class="tile"><div class="k">Duty</div><div class="v" id="t_duty">-</div></div>
+  <div class="tile"><div class="k">Direction</div><div class="v" id="t_dir">-</div></div>
+  <div class="tile"><div class="k">Brake</div><div class="v" id="t_brake">-</div></div>
+  <div class="tile"><div class="k">Control mode</div><div class="v" id="t_mode">-</div></div>
+  <div class="tile"><div class="k">Armed</div><div class="v" id="t_armed">-</div></div>
+  <div class="tile"><div class="k">Wheel</div><div class="v" id="t_sim">-</div></div>
+  <div class="tile" id="t_rangew" hidden><div class="k">Speed range</div><div class="v" id="t_range">-</div></div>
+ </div>
+</section>
+<section id="inputs"><h2>What the inputs are doing</h2><div id="inbody" class="muted">-</div></section>
+<section id="drivep"><h2>Drive (bench test)</h2>
+ <div class="warnbox">Bench test only: the wheel off the ground. So far proven only on a simulated wheel.</div>
+ <div id="doff" class="muted" hidden></div>
+ <div class="dctl">
+  <div class="armrow"><label class="arm"><input type="checkbox" id="arm" autocomplete="off"> ARM</label><span id="dstate">not armed</span></div>
+  <div id="dlast" class="muted" hidden></div>
+  <div class="sl"><span class="muted">reverse</span><input type="range" id="slider" min="-100" max="100" step="1" value="0" autocomplete="off"><span class="muted">forward</span></div>
+  <div class="line"><span class="sval" id="sval">0 %</span><span class="muted" id="stps"></span><button id="szero">Slider to 0</button></div>
+  <div class="bigb"><button id="stop">STOP</button><button id="brakeb">BRAKE</button></div>
+  <p class="muted">ARM works only with the wheel stopped and the slider at 0. The page tells the node it is still here 10 times a
+  second; if that stops for half a second the wheel slows to a stop and the panel disarms (the slider goes back to 0). STOP (or the space bar): duty 0 at
+  once, the brake as set. BRAKE: duty 0 and the brake on until the wheel is still. Speed settings cannot change while armed.</p>
+ </div>
+</section>
+<section id="settings"><h2>Settings</h2>
+ <div id="savebar"><span id="savet">All settings saved</span><button class="pri" id="save" disabled>Save</button></div>
+ <div class="tabs"><button id="tabB" class="on">Basic</button><button id="tabA">Advanced</button></div>
+ <div id="paneB"></div><div id="paneA" hidden></div>
+ <p class="muted">Each change is used at once, with the node's own checks; Save writes it to the node's settings file so it
+ stays after a restart. Settings that affect motion can only change with the wheel stopped.</p>
+</section>
+<section id="files"><h2>Presets and files</h2>
+ <div class="line"><span>Gain preset</span><select id="plist"></select><button id="pload">Load preset</button></div>
+ <div class="line"><input id="pname" placeholder="name for the gains in use" maxlength="16"><button id="psave">Save gains as preset</button></div>
+ <div class="line"><a id="dl" href="/settings.json" download="settings.json"><button>Download settings file</button></a>
+  <input type="file" id="up" accept=".json,application/json"><button id="upbtn">Upload</button></div>
+ <div class="line"><button class="dan" id="defaults">Restore defaults</button></div>
+ <p class="muted">The downloaded file leaves out the setup password; an uploaded file keeps this node's own password.</p>
+</section>
+<section id="logs"><details open id="logd"><summary class="lh">Log</summary>
+ <p class="muted">Every command this page sends and every reply, newest first.</p><div id="log"></div></details></section>
+</main>
+<div id="floatsave">Unsaved changes <button class="pri" id="save2">Save</button></div>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let C=null,S=null,lastOk=0,busy=false,tab='B',rows={},modeAsked='';
+// Task 61: ARM waits until the link has been live without a break for SETTLE ms, counted from the first answered status
+// after the page loaded or after any break (a failed status request, or more than BREAK_MS between answers). The PC
+// changes its network 2-3 s after joining the node and the browser then drops its connections for up to 2 s (Task 60);
+// a drive must not start in that window. The node's own 500 ms dead-man is unchanged.
+const SETTLE=6000,BREAK_MS=1000;let linkSince=0,linkBreaks=0;
+function linkGood(){linkSince=linkSince||Date.now()}
+function linkBreak(){if(linkSince)linkBreaks++;linkSince=0}
+function settleLeft(){return linkSince?Math.max(0,SETTLE-(Date.now()-linkSince)):SETTLE}
+const MODEN={serial:'Serial (USB)',pot:'Pot and switches',ibus:'FlySky iBUS'};
+// ---------------------------------------------------------------- log and commands
+function logAdd(cmd,reply,bad){const d=$('log'),e=document.createElement('div');
+ const t=new Date().toLocaleTimeString();
+ e.innerHTML='<span class="t">'+t+'</span> <span class="c">&gt; '+esc(cmd)+'</span>\n<span class="'+(bad?'r':'')+'">'+esc(reply.trim()||'(no reply)')+'</span>';
+ d.insertBefore(e,d.firstChild);while(d.childNodes.length>200)d.removeChild(d.lastChild)}
+async function cmd(c){let t;try{const r=await fetch('/api/cmd',{method:'POST',body:c});t=await r.text()}
+ catch(e){t='(no answer: '+e.message+')';logAdd(c,t,1);return t}
+ logAdd(c,t,/refused|not a|failed|usage/i.test(t));return t}
+// ---------------------------------------------------------------- status
+function fmt(x,n){return (x>=0?'+':'')+x.toFixed(n)}
+function words(v){return v?'on':'off'}
+async function poll(){if(armed){setTimeout(poll,220);return}let ok=false;   // Task 60: while armed the heartbeat replies bring the status
+ if(lastOk&&Date.now()-lastOk>BREAK_MS)linkBreak();
+
+ const ac=new AbortController(),to=setTimeout(()=>ac.abort(),2000);   // Task 60: a hung request cannot stop the poll
+ try{const r=await fetch('/api/status',{cache:'no-store',signal:ac.signal});S=await r.json();ok=true;lastOk=Date.now();linkGood();draw()}catch(e){linkBreak()}finally{clearTimeout(to)}
+ setTimeout(poll,ok?220:600)}
+setInterval(()=>{const live=Date.now()-lastOk<1500;$('dot').className='dot '+(live?'ok':'bad');
+ if(!armed&&lastOk&&Date.now()-lastOk>BREAK_MS)linkBreak();
+ $('linkt').textContent=live?'live':'connection lost';document.body.dataset.link=live?'live':'lost';
+ document.body.dataset.settled=settleLeft()===0?'1':'0';if(!armed&&S)drawDrive()},250);
+function draw(){const s=S;
+ document.title=s.name+' - WDL node';$('title').textContent=s.name;
+ $('sub').textContent=(s.machine||'no machine set')+' · '+(s.position||'no position set')+' · '+s.side+' side · chip '+s.chip+' · '+s.fw+' · network '+s.ap;
+ const left=s.off_in_s;$('left').textContent=s.hold?'setup mode held while driving':'setup mode ends in '+Math.floor(Math.max(0,left)/60)+':'+String(Math.max(0,left)%60).padStart(2,'0');
+ // speed
+ const tps=s.tps,top=s.speed_max>0?s.speed_max:1;$('spd').textContent=fmt(tps,2);$('rpm').textContent='('+fmt(tps*60,0)+' rpm)';
+ const fwdSign=s.fwd==='F'?-1:1,mf=tps*fwdSign;
+ $('spdw').textContent=Math.abs(tps)<0.005?'stopped':(mf>0?'forward':'reverse');
+ const frac=Math.min(1,Math.abs(mf)/top)*50,b=$('sbar');
+ if(mf>=0){b.style.left='50%';b.style.width=frac+'%'}else{b.style.left=(50-frac)+'%';b.style.width=frac+'%'}
+ $('barl').textContent='reverse '+top.toFixed(2);$('barr').textContent='forward '+top.toFixed(2)+' (top speed)';
+ $('t_duty').textContent=s.duty.toFixed(1)+' %';
+ $('t_dir').textContent=Math.abs(tps)<0.005&&!(s.duty>0)?'none (stopped)':(s.dir===s.fwd?'machine forward':'machine reverse')+' · controller DIR pin '+s.dir;
+ const tb=$('t_brake');tb.textContent=s.brake?'ON':'off';tb.className='v'+(s.brake?' on':'');
+ $('t_mode').textContent=MODEN[s.mode]||s.mode;
+ const ta=$('t_armed');ta.textContent=s.armed?'yes':'no';ta.className='v'+(s.armed?' yes':'');
+ $('t_sim').textContent=s.sim?'simulated':'real';
+ $('t_rangew').hidden=!s.range;if(s.range)$('t_range').textContent=(s.range.ch?s.range.pos+' ':'full ')+Math.round(s.range.share*100)+' %';   // Task 61
+ const f=$('fault');if(s.fault){f.style.display='block';f.textContent='FAULT: '+s.fault}else f.style.display='none';
+ const n=$('note');const nt=s.note||'';if(nt){n.style.display='block';n.textContent=nt}else n.style.display='none';
+ drawInputs();drawDrive();
+ // unsaved, motion lock
+ $('savebar').className=s.unsaved?'dirty':'';$('savet').textContent=s.unsaved?'Unsaved changes: used now, lost at restart until saved':'All settings saved';
+ $('save').disabled=!s.unsaved;$('floatsave').style.display=s.unsaved?'block':'none';
+ for(const k in rows){const r=rows[k];const lk=r.m&&!!s.lock;r.el.classList.toggle('locked',lk);
+  r.el.querySelectorAll('input,select,button.def').forEach(x=>x.disabled=lk);if(lk)r.el.querySelector('.lock').textContent='Locked while the wheel is not stopped: '+s.lock}
+ if(C&&s.mode!==C.mode&&s.mode!==modeAsked){modeAsked=s.mode;loadCfg()}   // the mode changed elsewhere (USB): rebuild once
+}
+function sw(fitted,closed,onTxt,offTxt,nf){if(!fitted)return '<span class="muted">not fitted ('+nf+')</span>';return closed?onTxt:offTxt}
+function drawInputs(){const s=S,i=s.in||{},b=$('inbody');let h='';
+ if(s.mode==='pot'&&i.pot){const p=i.pot,pct=Math.round(p.thr*100);
+  h+='<div class="rows"><span class="k">Pot (knob)</span><span><b data-t="pot">'+pct+' %</b> <span class="muted">raw '+p.raw+' of 4095</span><div class="mini"><div style="width:'+pct+'%"></div></div></span>';
+  h+='<span class="k">Forward/reverse switch</span><span data-t="rev">'+sw(p.rev_fit,p.rev===0,'closed: <b>reverse</b>','open: forward','always forward')+'</span>';
+  h+='<span class="k">Enable switch</span><span data-t="en">'+sw(p.en_fit,p.en===0,'closed: <b class="good">enabled</b>','open: <b class="lost">not enabled</b>','always enabled')+'</span>';
+  h+='<span class="k">Brake button</span><span data-t="brk">'+sw(p.brk_fit,p.brk===0,'closed: released','<b class="lost">open: BRAKE</b>','ignored')+'</span>';
+  h+=resultRows(i)+'</div>'}
+ else if(s.mode==='ibus'&&i.ibus){const q=i.ibus;
+  h+='<div class="rows"><span class="k">Receiver link</span><span data-t="link">'+(q.valid?'<span class="good">good</span>':'<span class="lost">LOST</span> '+esc(q.why))+
+   ' <span class="muted">frames '+q.good+' good, '+q.bad+' bad'+(q.have?', last '+q.age+' ms ago':'')+'</span></span></div>';
+  const ch=(nm,n,us,means,t)=>'<tr><td>'+nm+'</td><td>'+(n?'ch '+n:'-')+'</td><td>'+(n?us+' us':'-')+'</td><td data-t="'+t+'">'+(n?means:'not used')+'</td></tr>';
+  h+='<table class="ch"><tr><th>Function</th><th>Channel</th><th>Value</th><th>Means</th></tr>'+
+   ch('Throttle',q.thr_ch,q.thr_us,fmt(q.thr*100,0)+' %','thr')+ch('Steering',q.steer_ch,q.steer_us,fmt(q.steer*100,0)+' %','steer')+
+   ch('Brake',q.brake_ch,q.brake_us,i.brake?'<b class="lost">on: BRAKE</b>':'off','ibrk')+ch('Enable',q.en_ch,q.en_us,i.enable?'<b class="good">on</b>':'<b class="lost">off</b>','ien')+
+   ch('Speed range',q.range_ch,q.range_us,rangeTxt(s.range),'rng')+'</table>';
+  h+='<div class="rows" style="margin-top:8px">'+resultRows(i)+'</div>'}
+ else h='<span class="muted">Serial mode: the wheel takes its commands over USB'+(s.drive?' or from the drive panel':'')+'. No pot, switch or receiver is in use.</span>';
+ if(b.dataset.h!==h){b.innerHTML=h;b.dataset.h=h}}
+function rangeTxt(r){if(!r)return '-';return (r.ch?r.pos:'no switch: full')+' &middot; '+Math.round(r.share*100)+' % = top '+r.top.toFixed(2)+' turns/s'}
+function resultRows(i){const s=S;return '<span class="k">Wheel command</span><span data-t="cmd"><b>'+fmt((i.cmd||0)*100,0)+' %</b> of top speed &rarr; target '+fmt(s.vt||0,2)+' turns/s</span>'+
+ '<span class="k">Running?</span><span data-t="run">'+(s.armed?'<span class="good">armed</span>':'not armed: '+esc(s.now||'-'))+'</span>'}
+// ---------------------------------------------------------------- settings
+const WH=k=>k.wh?k.wh.split('|'):null;
+function choiceName(w){const i=w.indexOf(' - ');return i>0?w.slice(0,i):w}
+function choiceDesc(w){const i=w.indexOf(' - ');return i>0?w.slice(i+3):''}
+function ctlHtml(k){const id='k_'+k.k;
+ if(k.k==='gainset')return '<span id="'+id+'">'+esc(presetLabel(k.v))+'</span> <span class="muted">(load another under Presets and files)</span>';
+ if(k.t==='enum'){const w=k.w.split('|'),h=WH(k);return '<select id="'+id+'">'+w.map((x,j)=>'<option value="'+x+'"'+(x===k.v?' selected':'')+'>'+esc(h?choiceName(h[j]):x)+'</option>').join('')+'</select>'}
+ if(k.t==='bool')return '<select id="'+id+'"><option value="true"'+(k.v==='true'?' selected':'')+'>yes</option><option value="false"'+(k.v==='false'?' selected':'')+'>no</option></select>';
+ if(k.s)return '<input id="'+id+'" type="password" autocomplete="new-password" placeholder="set; type a new one to change">';
+ return '<input id="'+id+'" value="'+esc(k.v)+'"'+(k.t==='str'?'':' inputmode="decimal"')+' autocomplete="off">'+(k.u!=='none'?'<span class="unit">'+esc(k.u)+'</span>':'')}
+function presetLabel(p){if(p==='C')return 'C: pack about 38 V';if(p==='D48')return 'D48: pack about 53 V (48 V LiFePO4)';return p+': saved on this node'}
+function rowHtml(k){const isDef=k.s?true:k.v===k.d;
+ return '<div class="set'+(isDef?'':' changed')+'" id="r_'+k.k+'" data-k="'+k.k+'"><div class="lab"><span class="nm">'+esc(k.l)+'</span>'+
+ (k.rig?'<span class="rig" title="change only on a test rig">test rig</span>':'')+'<button class="qi" title="'+esc(k.h)+'" aria-label="what is this?">?</button>'+
+ '<span class="chg">changed</span>'+(k.s||k.k==='gainset'?'':'<button class="def" title="back to the default, '+esc(k.d)+'">default '+esc(k.d)+'</button>')+
+ '<div class="meta">'+(k.k==='gainset'?'in use: '+esc(k.v):(k.s?'8..63 characters':'range '+esc(k.r)+(k.u!=='none'&&k.t!=='enum'?' '+esc(k.u):'')+' · default '+esc(k.d||'(empty)')))+'</div></div>'+
+ '<div class="ctl">'+ctlHtml(k)+'</div>'+(k.wh?'<div class="choice" data-c></div>':'')+'<div class="help">'+esc(k.h)+
+ (k.wh?'<br>'+WH(k).map(x=>'&bull; '+esc(x)).join('<br>'):'')+'</div><div class="lock"></div><div class="err"></div></div>'}
+function build(){rows={};const gs=C.groups,B=$('paneB'),A=$('paneA');let hb='',ha='';
+ for(const g of gs){const ks=C.keys.filter(k=>k.g===g.id);if(!ks.length)continue;
+  const inner='<div class="gb">'+esc(g.b)+'</div>'+ks.map(rowHtml).join('');
+  if(g.adv)ha+='<details class="grp" id="g_'+g.id+'" data-g="'+g.id+'"><summary>'+esc(g.t)+'</summary>'+inner+'</details>';
+  else hb+='<div class="grp" id="g_'+g.id+'" data-g="'+g.id+'"><div class="gt">'+esc(g.t)+'</div>'+inner+'</div>'}
+ const openA=[...A.querySelectorAll('details[open]')].map(d=>d.id);
+ B.innerHTML=hb;A.innerHTML=ha;openA.forEach(id=>{const d=$(id);if(d)d.open=true});
+ if(location.hash==='#adv')A.querySelectorAll('details').forEach(d=>d.open=true);
+ for(const k of C.keys){const el=$('r_'+k.k);if(!el)continue;rows[k.k]={el,m:!!k.m,k};
+  const c=$('k_'+k.k);if(k.k!=='gainset')c.onchange=()=>setKey(k,c);
+  el.querySelector('.qi').onclick=()=>el.classList.toggle('showhelp');
+  const d=el.querySelector('button.def');if(d)d.onclick=()=>{setKey(k,null,k.d)};
+  showChoice(k)}
+ $('plist').innerHTML=C.presets.map(p=>'<option value="'+esc(p)+'">'+esc(presetLabel(p))+'</option>').join('');
+ if(S)draw()}
+function showChoice(k){const el=$('r_'+k.k);if(!el||!k.wh)return;const c=el.querySelector('[data-c]'),w=k.w.split('|'),h=WH(k),j=w.indexOf(($('k_'+k.k)||{}).value);c.textContent=j>=0?choiceDesc(h[j]):''}
+async function setKey(k,el,force){const v=force!==undefined?force:el.value,row=$('r_'+k.k),err=row.querySelector('.err');
+ if(k.s&&!v)return;
+ const arg=(v===''||/\s/.test(v))?'"'+v+'"':v;
+ const t=await cmd('cfg set '+k.k+' '+arg);
+ if(/refused|not a|usage/i.test(t)){err.textContent='Refused: '+t.replace(/^#\s*cfg set refused:\s*/i,'').trim();
+  if(el){el.value=k.s?'':k.v;showChoice(k)}return}
+ err.textContent='';row.classList.add('flash');setTimeout(()=>row.classList.remove('flash'),900);await loadCfg()}
+async function loadCfg(){try{C=await(await fetch('/api/cfg',{cache:'no-store'})).json();if(C.vals)for(const k of C.keys)k.v=C.vals[k.k];   // Task 60: values sent apart
+
+ C.mode=(C.keys.find(k=>k.k==='mode')||{}).v;build();document.body.dataset.ready='1'}catch(e){setTimeout(loadCfg,1000)}}
+async function loadPreset(p){if(!p)return;if(!confirm('Load preset '+p+'? It replaces the speed-loop gains in use (not saved until you press Save).'))return;
+ await cmd('preset load '+p);await loadCfg()}
+// ---------------------------------------------------------------- drive panel (bench test)
+// Task 60: heartbeats do not wait on each other. One goes every 100 ms whether or not the last was answered; each is
+// dropped if not answered within 300 ms; at most 3 in flight. Every message carries a sequence number, and the node
+// takes a heartbeat only if it is newer than all before it (a late one changes nothing). While armed, every second
+// heartbeat brings the drive status back and the separate status poll pauses. Any disarm leaves the panel clean:
+// heartbeats stopped and forgotten, ARM off, slider at 0.
+const TOK=(crypto.getRandomValues(new Uint32Array(1))[0]>>>0).toString(16);
+let armed=false,beatT=null,seq=0,beatN=0,lastBeatOk=0,armAt=0,lastStop=null,armMsg='';
+const inflight=new Set();
+const sliderVal=()=>Number($('slider').value)/100;
+const dbody=(v,flag)=>v+' '+TOK+' '+sliderVal().toFixed(3)+' '+(++seq)+(flag?' '+flag:'');
+async function dcmd(v,log,ms){const body=dbody(v);let t;const ac=new AbortController();const to=setTimeout(()=>ac.abort(),ms||3000);
+ try{t=await(await fetch('/api/drive',{method:'POST',body,signal:ac.signal})).text()}catch(e){t='(no answer)'}finally{clearTimeout(to)}
+ if(log)logAdd('drive '+v+(v==='arm'?' (slider '+sliderVal().toFixed(2)+')':''),t,/refused|no answer/.test(t));return t.trim()}
+function setArmed(a){armed=a;$('arm').checked=a;
+ if(a){if(!beatT){lastBeatOk=Date.now();beatN=0;beatT=setInterval(beat,100)}}
+ else{if(beatT){clearInterval(beatT);beatT=null}for(const ac of inflight)ac.abort();inflight.clear();$('slider').value=0}
+ drawDrive()}
+function beat(){if(!armed)return;
+ if(Date.now()-lastBeatOk>600){armMsg='';lastStop={at:lastBeatOk+500,why:'no answer from the node for 600 ms (the node stops the wheel on its own after 500 ms)'};armAt=0;setArmed(false);return}
+ if(inflight.size>=3)return;
+ const ac=new AbortController(),body=dbody('beat',(++beatN)%2===0?'s':'');inflight.add(ac);
+ const to=setTimeout(()=>ac.abort(),300);
+ fetch('/api/drive',{method:'POST',body,signal:ac.signal}).then(r=>r.text()).then(t=>{
+  if(!inflight.has(ac))return;                                   // sent before a disarm: forgotten
+  const nl=t.indexOf('\n'),w=(nl<0?t:t.slice(0,nl)).trim(),j=nl<0?'':t.slice(nl+1).trim();
+  if(j&&S){try{Object.assign(S,JSON.parse(j));lastOk=Date.now();linkGood();draw()}catch(e){}}
+  if(w==='ok')lastBeatOk=Date.now();
+  else if(w!=='late'&&armed)setArmed(false);                      // "not armed: <why>": the node stopped; the reason shows below
+ }).catch(()=>{}).finally(()=>{clearTimeout(to);inflight.delete(ac)})}
+function drawDrive(){const s=S,on=s&&s.mode==='serial',d=(s&&s.drive)||{};
+ $('drivep').className=on?'':'off';$('doff').hidden=on;
+ if(!on&&s)$('doff').textContent='The drive panel works only in mode serial. Mode is '+(MODEN[s.mode]||s.mode)+': '+(s.mode==='pot'?'the knob':'the receiver')+' owns the wheel.';
+ document.querySelectorAll('#drivep .dctl input,#drivep .dctl button').forEach(x=>x.disabled=!on);
+ if(!on&&armed)setArmed(false);
+ if(s&&armed&&d.state&&d.state!=='armed'&&Date.now()-lastBeatOk>300)setArmed(false);
+ // the last stop, with its time (the node says how long ago); cleared by the next ARM
+ if(d.state&&d.state!=='armed'&&d.stop_ago_ms>=0){const at=Date.now()-d.stop_ago_ms;if(!lastStop||lastStop.why!==d.why||Math.abs(lastStop.at-at)>1500)lastStop={at,why:d.why}}
+ const ls=$('dlast'),showStop=!armed&&lastStop&&lastStop.at>armAt;
+ ls.hidden=!showStop;if(showStop)ls.textContent='Last stop '+new Date(lastStop.at).toLocaleTimeString()+': '+lastStop.why;
+ const st=$('dstate'),wait=settleLeft();
+ if(armMsg==='WAIT'&&!wait)armMsg='';
+ if(armed){const late=Date.now()-lastBeatOk;st.className='armed';st.textContent=late>400?'ARMED, heartbeat not answered for '+late+' ms':'ARMED: the slider drives the wheel'}
+ else{st.className='';st.textContent=armMsg==='WAIT'?'ARM refused: '+waitTxt(wait):armMsg?'ARM '+armMsg:d.state&&d.state!=='off'&&d.state!=='armed'?'not armed: '+d.state:wait?'not armed; '+waitTxt(wait):'not armed'}
+ const top=d.top||0;$('sval').textContent=(sliderVal()>=0?'+':'')+Math.round(sliderVal()*100)+' %';
+ $('stps').textContent='= '+fmt(sliderVal()*top,2)+' turns/s (top speed from the page '+top.toFixed(2)+')'}
+function waitTxt(ms){return 'ARM possible in '+Math.ceil(ms/1000)+' s: the link to the node must be steady for 6 s first (the PC changes networks in the first seconds after joining)'}
+$('arm').checked=false;$('slider').value=0;
+$('arm').onchange=async()=>{if($('arm').checked){$('arm').checked=false;
+  const w=settleLeft();if(w){armMsg='WAIT';logAdd('drive arm (page)','refused: '+waitTxt(w),1);drawDrive();return}   // Task 61
+  armAt=Date.now();lastStop=null;armMsg='';drawDrive();
+  const t=await dcmd('arm',true);if(t.startsWith('armed'))setArmed(true);else{armMsg=t;setArmed(false)}}
+ else{setArmed(false);await dcmd('disarm',true)}};
+$('slider').oninput=drawDrive;
+$('szero').onclick=()=>{$('slider').value=0;drawDrive()};
+const doStop=async()=>{setArmed(false);await dcmd('stop',true)};
+$('stop').onclick=doStop;window.onSpace=doStop;
+$('brakeb').onclick=async()=>{setArmed(false);await dcmd('brake',true)};
+// ---------------------------------------------------------------- buttons
+function setTab(t){tab=t;$('tabB').className=t==='B'?'on':'';$('tabA').className=t==='A'?'on':'';$('paneB').hidden=t!=='B';$('paneA').hidden=t!=='A'}
+$('tabB').onclick=()=>setTab('B');$('tabA').onclick=()=>setTab('A');
+const doSave=async()=>{await cmd('cfg save');await loadCfg()};$('save').onclick=doSave;$('save2').onclick=doSave;
+$('identify').onclick=()=>cmd('identify');
+$('endsetup').onclick=()=>{if(confirm('End setup mode? This page will stop working and the node goes back to normal.'))cmd('wifi off')};
+$('pload').onclick=()=>loadPreset($('plist').value);
+$('psave').onclick=async()=>{const n=$('pname').value.trim();if(!n)return;await cmd('preset save '+n);await loadCfg()};
+$('defaults').onclick=async()=>{if(!confirm('Restore every setting to its default? This includes the name, machine, position, side and control mode. The setup password is kept. Nothing is saved until you press Save.'))return;
+ await cmd('cfg defaults');await loadCfg()};
+$('upbtn').onclick=async()=>{const f=$('up').files[0];if(!f){alert('Choose a settings file first.');return}
+ const t=await f.text();let r;try{r=await(await fetch('/api/import',{method:'POST',body:t})).text()}catch(e){r='(no answer: '+e.message+')'}
+ logAdd('upload '+f.name,r,/refused|not valid/i.test(r));await loadCfg()};
+// space bar = STOP anywhere but in a text field (also on the slider, the ARM switch or a button: their own space action is blocked)
+const typing=()=>{const a=document.activeElement;return a&&(a.tagName==='TEXTAREA'||a.tagName==='SELECT'||(a.tagName==='INPUT'&&!/^(range|checkbox|file|button)$/.test(a.type)))};
+document.addEventListener('keydown',e=>{if(window.onSpace&&e.code==='Space'&&!typing()){e.preventDefault();if(!e.repeat)window.onSpace()}},true);
+document.addEventListener('keyup',e=>{if(e.code==='Space'&&!typing())e.preventDefault()},true);
+if(location.hash==='#adv')setTab('A');
+loadCfg();poll();
+</script>
+</body></html>
