@@ -4,7 +4,7 @@
 |---|---|---|---|
 | `hb-drum-v3b-r42-bar68.stl` | encoder drum, 82 slots, bolts to the hub cover | black PETG (opaque) | in use: counts exactly to 14.88 turns/s, no load |
 | `hb-sensor-holder-v4.stl` | holds the two slotted optical sensors over the drum, on the steel mount | brown PLA+ | in use; PETG recommended, not yet tried |
-| `hb-light-shield-v1.stl` | shield over the sensors against outside light | black PETG | printed, **not fitted or tested** |
+| `hb-light-shield-v1.stl` | shield over the sensors against outside light ([render](../media/light-shield-v1-a-from-wheel-side-rear.png)) | black PETG | printed, **not fitted or tested** |
 | `hb-sled-v1-layout-plate.stl` | layout plate for the electronics of the first wired prototype | black PETG | printed; a layout aid, not a finished part |
 
 The weld jig is in [../mount/](../mount/). The Fusion scripts that make these are in [../cad/](../cad/).

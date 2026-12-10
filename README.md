@@ -5,7 +5,9 @@ read by two optical sensors. An ESP32-S3 on a small open PCB drives a RioRand ZS
 mount holds it all together. Parts cost about $40 a wheel. The node takes speed commands over USB serial, from a
 potentiometer and switches, or from a FlySky iBUS receiver, and has a Wi-Fi setup page served by the node itself.
 
-![The node as drawn: wheel, encoder drum, sensors in their holder, steel mount (render)](media/node-assembly-2026-12-01_iso-whole.png)
+![The prototype: printed encoder drum v3b on the hub, the two sensors in their holder on the steel mount, the breadboard node behind](media/photo-drum-v3b-on-wheel.jpg)
+
+*The prototype on the bench: printed drum on the hub, sensors in their holder on the welded mount, breadboard node behind.*
 
 ## Status: read this first
 
@@ -54,6 +56,8 @@ One node = one wheel:
   signals to 5 V,
 - a 5 V buck from the pack for the node board.
 
+![The node as drawn: wheel, encoder drum, sensors in their holder, steel mount (render)](media/node-assembly-2026-12-01_iso-whole.png)
+
 ## Cost
 
 About **$37 to $43 a wheel** in parts at December 2026 US prices, RioRand and PCB included. Motor and battery are not
@@ -73,6 +77,8 @@ On the breadboard prototype with firmware v1.6 (real wheel):
 - counts every edge of the drum exactly, up to 4882 counts/s (14.88 turns/s) with no load on 53 V;
 - holds a set speed in closed loop up to 3 turns/s, both ways, and runs open loop above that;
 - stops with the controller's brake, and stops itself when the wheel stalls or a command stops arriving.
+
+![The bench prototype: wheel on its mount, the breadboard node and the RioRand controller](media/photo-bench-prototype.jpg)
 
 In firmware v2 (simulated wheel only): one settings file with a page to edit it; serial, potentiometer and FlySky
 iBUS control with safe start and failsafe; a speed-range switch on iBUS; a bench drive panel on the setup page with

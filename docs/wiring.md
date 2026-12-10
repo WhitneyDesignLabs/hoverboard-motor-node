@@ -89,6 +89,8 @@ code yet.
 
 ## The RioRand ZS-X11H controller
 
+![A RioRand ZS-X11H from above: power screw block (top, 5 terminals), control screw block (bottom, 6 terminals), blue trimpot, hall plug with its leads at lower left](../media/photo-riorand-zs-x11h-top.jpg)
+
 What we found on our controllers (board marked ZS-X11H). The control screw block reads, in order: **5V, 0-5V, GND,
 DIR, BRAKE, STOP**. The power end has **MA, MB, MC, VCC, GND**. A 5-pin hall plug (GND, Hc, Hb, Ha, 5V) sits on a
 long edge near the control end. There is also a pad row marked G S V P G and two pads marked J1.

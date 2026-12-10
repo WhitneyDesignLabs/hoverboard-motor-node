@@ -186,11 +186,17 @@ at a time. That is the two-channel pattern the count needs. (These pictures show
 wider bars.)
 
 **The light shield: not yet done by us.** A bright torch shone at the bare sensors upset the count badly: in one
-turn sensor A saw 1506 edges where 164 were due, and the count came out +275 instead of +328. Normal shop light did
+turn sensor A saw 1506 edges where 164 were due, and the count came out +275 instead of +328. Ordinary room light did
 not upset it. The shield goes on from the wheel side after the sensors:
 its roof lies on the sensors' flanges, the towers poke through four cut-outs, and the four M3 x 10 sensor screws clamp
 it. Our plan: fit one shield, check the drum turns freely, then repeat the torch test, first without and then with the
 shield.
+
+The shield as drawn (renders; red = shield, yellow = sensor holder, green = sensor boards):
+
+| From the wheel side, rear | From the rear, outboard | Wheel side, straight on |
+|---|---|---|
+| ![Light shield v1 from the wheel side, rear](../media/light-shield-v1-a-from-wheel-side-rear.png) | ![Light shield v1 from the rear, outboard](../media/light-shield-v1-b-from-rear-outboard.png) | ![Light shield v1, wheel side, straight on](../media/light-shield-v1-c-wheel-side-straight-on.png) |
 
 ![The node from below](../media/node-assembly-2026-12-01_from-below.png)
 
