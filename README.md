@@ -103,6 +103,10 @@ a 500 ms dead-man.
 
 ## Licence
 
-**Licence: to be confirmed by the owner before this repository is made public.** Proposed, not decided: firmware and
-scripts MIT; hardware (PCB, printed and cut parts, CAD) CERN-OHL-P v2; documents and pictures CC BY 4.0. The
-proposed licence files are on the `licence-proposal` branch. Until a licence is chosen, no licence is granted.
+| What | Licence |
+|---|---|
+| Firmware and scripts | [MIT](LICENSE) |
+| Hardware: PCB, printed and cut parts, CAD | [CERN-OHL-P-2.0](LICENSES/CERN-OHL-P-2.0.txt) (CERN Open Hardware Licence v2, Permissive) |
+| Documents and pictures | [CC BY 4.0](LICENSES/CC-BY-4.0.txt) |
+
+Which folder falls under which, and the third-party note: [LICENSES.md](LICENSES.md).
