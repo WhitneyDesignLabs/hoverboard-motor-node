@@ -2,3 +2,4 @@
 *.png binary
 *.zip binary
 *.kicad_pcb text eol=lf
+firmware/node-fw-v2/web/page.html text eol=lf
