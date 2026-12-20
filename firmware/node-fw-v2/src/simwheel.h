@@ -15,6 +15,7 @@ struct SimWheel {
   float d0 = 0.95f;        // %
   float tauDrive = 0.15f, tauCoast = 1.5f, tauBrake = 0.05f;   // s
   bool stall = false;
+  float start = 0;         // Task 89: breakaway duty, %: a still wheel starts only above it (0 = off, as before)
 
   // signedDuty: + = DIR R (counts up). dt in s.
   void step(float signedDuty, bool brake, float dt) {
@@ -22,7 +23,7 @@ struct SimWheel {
     double target = 0, tau = tauCoast;
     float a = fabsf(signedDuty);
     if (brake) { target = 0; tau = tauBrake; }
-    else if (a > d0) { target = (signedDuty > 0 ? 1 : -1) * gain * (a - d0); tau = tauDrive; }
+    else if (a > d0 && (start <= 0 || fabs(v) > 1.0 || a > start)) { target = (signedDuty > 0 ? 1 : -1) * gain * (a - d0); tau = tauDrive; }
     double k = dt / tau;
     if (k > 1) k = 1;
     v += (target - v) * k;

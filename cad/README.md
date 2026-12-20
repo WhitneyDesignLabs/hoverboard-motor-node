@@ -15,6 +15,7 @@ motor (see step 0 of [../docs/build-guide.md](../docs/build-guide.md)).
 | `fusion_weld_jig_v1.py` | printed weld jig for mount v2.1 (a block and a pin that stand in for the axle) |
 | `fusion_sled_v1.py` | electronics layout plate for the first wired prototype |
 | `fusion_slot_strip.py` | slot-pitch test strip: checks whether your sensors read through a printed wall |
+| `make_drum_v3b_mesh.py` | **not Fusion:** plain Python (numpy, manifold3d, trimesh). Drum v3b for any cover-screw circle: variant A (118 mm) and variant B (115 mm). See [../printed/README.md](../printed/README.md) |
 
 ## Drum v3b
 The drum in use, `printed/hb-drum-v3b-r42-bar68.stl`, is `fusion_drum_v2.py` with four changes: `NAME =

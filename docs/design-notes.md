@@ -153,13 +153,17 @@ The reasons, as we set them:
   with no internet, and loads no outside scripts or fonts.
 - **Setup is a deliberate act.** Setup mode is off at every boot. It starts only with the wheel stopped, by holding the
   BOOT button about 3 s or by a USB command, and it switches itself off after 5 minutes without page activity.
-- **Its own password per chip.** WPA2, a random password made by each node on its first boot, shown only on the USB
-  serial line when setup mode starts. The settings file the page lets you download leaves it out.
+- **A known default password, and setup as a deliberate act.** WPA2. Until v2.10 each node made a random password
+  on its first boot, shown only on the USB serial line; that made a node hard to set up without a PC. From v2.11 the
+  default is `hovernode` (public): setup mode needs a hand on the BOOT button (or a USB command), switches itself
+  off after 5 minutes without page activity, and ignores the radio while it is on. Change it on the page if that is
+  not enough for you; holding BOOT 10 s puts the default back. The settings file the page lets you download leaves
+  the password out. See [firmware.md](firmware.md).
 
 The radio runs at 8.5 dBm instead of the usual 20 dBm: at full power our PC could not hear the board while the motor
-pins were at their idle levels. The cause is unknown. A phone a few metres away is the intended user; that range is
-not yet tested. Driving from the page (with a 500 ms dead-man) is a bench feature, tested only against the simulated
-wheel. Machine control is a separate job (see CAN below). Update over Wi-Fi is not in the firmware; the flash layout
+pins were at their idle levels. The cause is unknown. A browser near the node is the intended user; the range has not
+been measured. Driving from the page (with a 500 ms dead-man) is a bench feature, used on the real wheel only for
+`measure this motor`. Machine control is a separate job (see CAN below). Update over Wi-Fi is not in the firmware; the flash layout
 keeps a second app slot for it.
 
 ## Roads not taken
@@ -201,7 +205,7 @@ board on GPIO9 and GPIO10, and every pin is on the breakout rows, so nothing is 
 have carry a fixed 120 Ω terminating resistor, which would have to come off every node but the two at the ends of the
 bus. The next board is to carry the transceiver itself. No CAN firmware exists yet. For a first remote-controlled
 machine, a FlySky receiver's iBUS output fed to every node is the simpler route, and the firmware has an iBUS mode
-for that (tested only with injected signals).
+for that, now driven on the real wheel with an FS-A8S receiver ([radio.md](radio.md)).
 
 **Smaller decisions, with the reason.**
 - An earlier bent steel bracket became five flat plasma-cut parts, tab and slot, welded: no bending, every
@@ -219,8 +223,9 @@ for that (tested only with injected signals).
 ## Still open
 
 - The light shield: printed, not fitted, not tested. The bare sensors fail under a bright torch.
-- The node board itself: ordered, not soldered. The buck, the board stack and an enclosure.
-- Firmware v2 has not turned a real motor. Pot, switches and iBUS have not met real hardware.
+- The node board itself: boards made, none soldered yet. The buck, the board stack and an enclosure.
+- Firmware v2 has turned one real motor on the bench (USB, setup page and radio). Pot mode and its switches have
+  not met real hardware. Nothing has run on a soldered node board or on a moving machine.
 - No current, torque or heat figures; the 50 kg (110 lb) per wheel figure is a planning number, not a test.
 - The reversal overshoot (about 50 to 60 % with our gains).
 - A hardware fail-safe for the speed line.

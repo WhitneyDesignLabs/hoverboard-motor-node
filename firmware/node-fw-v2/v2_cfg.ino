@@ -7,10 +7,12 @@
 // /settings.bad.json. Schema 1 (v1.6's NVS set as {"schema":1,"set":{...}}) is upgraded to 2. A file from a newer
 // firmware (schema > 2) is not used and not overwritten until "cfg save".
 // First boot with no file: the v1 NVS set (namespace "nodetest", key "set"), if there is a good one, is imported
-// (NVS is not changed); otherwise the defaults. A random setup password is made for the chip if there is none.
+// (NVS is not changed); otherwise the defaults. v2.11: the setup password of a new chip is hovernode (public); a chip
+// that already has one keeps it.
 //
 // Commands: cfg show | cfg get <key> | cfg set <key> <value> | cfg save | cfg load | cfg defaults | cfg export |
 //   cfg import | cfg describe [key] (Task 59) | cfg selftest | cfg testcorrupt (TEST ONLY) | preset list | preset load <name> | preset save <name>.
+//   v2.11: cfg factory confirm (every setting to its default, password and unlock included); motor ... (v2_meas.ino).
 // Keys that affect motion change only with duty 0, no loop or test running and the wheel still.
 #include <LittleFS.h>
 #include <cJSON.h>
@@ -25,6 +27,13 @@ class TeePrint : public Print {
 };
 static Print *v2Out = &Serial;
 #define OUT (*v2Out)
+// Task 84: a status line (ends in "\n") to USB whole or not at all (usbWhole), and, for a page command, whole into the
+// page's capture too. k = snprintf's answer; a line that did not fit its buffer is not sent at all.
+static void outWhole(const char *line, int k, size_t size) {
+  if (k <= 0 || k >= (int)size) return;
+  usbWhole(line, (size_t)k);
+  if (v2Out != &Serial) static_cast<TeePrint *>(v2Out)->buf.concat(line, (unsigned int)k);   // the only other OUT
+}
 
 static NodeCfg cfg;                     // the settings (gains and cap: as in use, see cfgCapture)
 static cJSON *doc = nullptr;            // the whole file as read: unknown keys and presets kept
@@ -32,12 +41,12 @@ static NodeCfg cfgSaved;                // Task 59: the settings as last read fr
 static bool cfgSavedOk = false;         // (the page shows "unsaved changes" while cfg differs from it)
 static bool fsOk = false;
 static const char *const SETTINGS_PATH = "/settings.json";
-static const char *const BUILTIN_PRESETS[] = {"C", "D48"};
+static const char *const BUILTIN_PRESETS[] = {"C", "D48", "motorA", "motorB"};   // v2.11: the two motors
 
 // ---------------------------------------------------------------- runtime <-> cfg
 static void cfgCapture() {   // the values in use (v1.6 commands change them directly) into cfg
   cfg.cpr = cpr; cfg.kp = gKp; cfg.ki = gKi; cfg.kv = gKv; cfg.d0 = gD0; cfg.kpp = gKpp; cfg.vmax = gVmax; cfg.slew = gSlew;
-  cfg.pdz = gPdz; cfg.ilim = gIlim; cfg.kb = gKb; cfg.kbe = gKbe; cfg.lgp = gLgp; cfg.lgd = gLgd; cfg.lgw = gLgw; cfg.cap = cap;
+  cfg.pdz = gPdz; cfg.ilim = gIlim; cfg.kb = gKb; cfg.kbe = gKbe; cfg.lgp = gLgp; cfg.lgd = gLgd; cfg.lgw = gLgw; cfg.cap = capToSave(cap, capHeldFrom);   // Task 90: a held cap is not saved over the saved one
 }
 static void cfgApplyGains(const NodeCfg &c) {
   cpr = c.cpr; gKp = c.kp; gKi = c.ki; gKv = c.kv; gD0 = c.d0; gKpp = c.kpp; gVmax = c.vmax; gSlew = c.slew;
@@ -47,6 +56,7 @@ static void v2ApplyRuntime(bool boot);   // v2_input.ino: mode, drive settings
 static void vstatCmd(const char *a);     // v2_input.ino (Task 59)
 static void wdPrint();
 static bool v2Stopped(char *why, size_t n) {
+  if (mmOn) { snprintf(why, n, "motor measure is running: STOP or x first"); return false; }   // v2.11
   if (wdArmed) { snprintf(why, n, "the drive panel is armed: disarm it first"); return false; }   // Task 59
   if (wdMode == WD_ZERO) { snprintf(why, n, "the drive panel is bringing the wheel to rest"); return false; }   // Task 59 run 2
   if (duty > 0 || target > 0) { snprintf(why, n, "duty %.1f: stop first (x)", duty); return false; }
@@ -54,6 +64,11 @@ static bool v2Stopped(char *why, size_t n) {
   if (fabsf(lpVm) >= 0.5f) { snprintf(why, n, "the wheel is turning (%.1f counts/s): wait until it is still", lpVm); return false; }
   return true;
 }
+
+// v2.11 (Task 89): the speed unlock
+static bool unlockOn() { return cfg.unlock != 0; }
+static float vLimit() { return cfg.unlock ? SPEED_CEIL : SPEED_LOCKED_MAX; }
+static float bootCap(float saved) { return capAtBoot(saved, cfg.unlock != 0, CAP_BOOT_MAX, &capHeldFrom); }   // Task 90: remembers the saved cap
 
 // ---------------------------------------------------------------- cfg <-> JSON
 static void docSetKey(cJSON *d, const CfgKey *k, const NodeCfg &c) {
@@ -93,8 +108,49 @@ static int cfgFromDoc(const cJSON *d, NodeCfg &c, bool report, const char *where
   }
   return refused;
 }
+// Task 91: ramp_up / ramp_down (turns/s per s, v2.11 and earlier) become ramp_up_s / ramp_down_s (seconds from stop to
+// top speed and back) at the same rate for the file's own top speed (src/cfgschema.h cfgRampSecsFrom). The old keys
+// are taken out, so the next save writes only the new ones. A file that has the new key keeps it (the old one is
+// dropped). Says what it did in msg; true if it changed anything.
+static bool docRamps(cJSON *d, char *msg, size_t n) {
+  const cJSON *sm = cJSON_GetObjectItemCaseSensitive(d, "speed_max");
+  float top = cJSON_IsNumber(sm) ? (float)sm->valuedouble : 1.0f;
+  const char *oldK[2] = {"ramp_up", "ramp_down"}, *newK[2] = {"ramp_up_s", "ramp_down_s"};
+  const float def[2] = {1.0f, 0.5f};
+  bool any = false; size_t u = 0; msg[0] = 0;
+  for (int i = 0; i < 2; i++) {
+    cJSON *o = cJSON_GetObjectItemCaseSensitive(d, oldK[i]);
+    if (!o) continue;
+    any = true;
+    if (!cJSON_GetObjectItemCaseSensitive(d, newK[i])) {
+      float rate = cJSON_IsNumber(o) ? (float)o->valuedouble : 0;
+      float secs = cfgRampSecsFrom(top, rate, def[i]);
+      char t[16]; snprintf(t, sizeof t, "%.3g", (double)secs);
+      cJSON_AddNumberToObject(d, newK[i], strtod(t, nullptr));
+      int w = snprintf(msg + u, n - u, "%s%s %g turns/s per s -> %s %s s", u ? ", " : "", oldK[i], (double)rate, newK[i], t);
+      if (w > 0 && u + w < n) u += w;
+    } else {
+      int w = snprintf(msg + u, n - u, "%s%s dropped (%s already set)", u ? ", " : "", oldK[i], newK[i]);
+      if (w > 0 && u + w < n) u += w;
+    }
+    cJSON_DeleteItemFromObjectCaseSensitive(d, oldK[i]);
+  }
+  if (any && u + 40 < n) snprintf(msg + u, n - u, " (top speed %g: the same rates)", (double)top);
+  return any;
+}
 // Schema: 0 = current, 1 = upgraded (msg says from what), -1 = newer than this firmware, -2 = no usable schema.
+// Task 91: also converts the old ramp keys (docRamps); then 1 as well.
+static int docUpgradeSchema(cJSON *d, char *msg, size_t n);
 static int docUpgrade(cJSON *d, char *msg, size_t n) {
+  int r = docUpgradeSchema(d, msg, n);
+  if (r < 0) return r;
+  char m2[200];
+  if (!docRamps(d, m2, sizeof m2)) return r;
+  size_t u = strlen(msg);
+  snprintf(msg + u, n - u, "%s%s", u ? "; " : "", m2);
+  return 1;
+}
+static int docUpgradeSchema(cJSON *d, char *msg, size_t n) {
   const cJSON *sc = cJSON_GetObjectItemCaseSensitive(d, "schema");
   if (!cJSON_IsNumber(sc)) { snprintf(msg, n, "no schema number"); return -2; }
   int v = (int)sc->valuedouble;
@@ -168,11 +224,30 @@ static void keepAs(const char *from, const char *base) {   // rename without los
   LittleFS.rename(from, to);
 }
 
-static void genPass(char *out, size_t n) {   // 12 characters, no look-alikes; esp_random (RF on: true random)
-  static const char A[] = "abcdefghjkmnpqrstuvwxyz23456789";
-  size_t len = 12 < n - 1 ? 12 : n - 1;
-  for (size_t i = 0; i < len; i++) out[i] = A[esp_random() % (sizeof A - 1)];
-  out[len] = 0;
+// v2.11 (Task 89): no random password any more; a chip with none gets hovernode (WIFI_PASS_DEFAULT, src/cfgschema.h).
+// Write only the setup password into the settings file (BOOT held 10 s): read the file, change that one key, write it
+// back, as it is on flash; nothing else in it or in use changes (not even unsaved changes in use). With no file (or
+// one that does not parse) the set in use is written, as a first boot does.
+static bool v2SaveDoc();
+static bool savePassOnly(const char *pass) {
+  snprintf(cfg.wifi_pass, sizeof cfg.wifi_pass, "%s", pass);
+  snprintf(cfgSaved.wifi_pass, sizeof cfgSaved.wifi_pass, "%s", pass);
+  String txt;
+  cJSON *d = fileRead(SETTINGS_PATH, txt) ? cJSON_Parse(txt.c_str()) : nullptr;
+  if (!d || !cJSON_IsObject(d)) { if (d) cJSON_Delete(d); return v2SaveDoc(); }
+  cJSON *it = cJSON_CreateString(pass);
+  if (cJSON_GetObjectItemCaseSensitive(d, "wifi_pass")) cJSON_ReplaceItemInObjectCaseSensitive(d, "wifi_pass", it);
+  else cJSON_AddItemToObject(d, "wifi_pass", it);
+  if (doc) {                                   // the copy in memory too, so a later save keeps it
+    cJSON *m = cJSON_CreateString(pass);
+    if (cJSON_GetObjectItemCaseSensitive(doc, "wifi_pass")) cJSON_ReplaceItemInObjectCaseSensitive(doc, "wifi_pass", m);
+    else cJSON_AddItemToObject(doc, "wifi_pass", m);
+  }
+  char *t = cJSON_Print(d);
+  cJSON_Delete(d);
+  bool ok = t && fileWrite(SETTINGS_PATH, t);
+  if (t) cJSON_free(t);
+  return ok;
 }
 
 static bool v2SaveDoc() {
@@ -208,7 +283,7 @@ static bool loadFile(bool report, char *why, size_t wn) {
     snprintf(why, wn, "settings file corrupt (%u bytes, error near \"%s\"): defaults; kept as /settings.bad.json", (unsigned)txt.length(), near);
     return false;
   }
-  char msg[96];
+  char msg[256];
   int up = docUpgrade(d, msg, sizeof msg);
   if (up < 0) {   // kept under another name, so writing defaults later cannot overwrite it
     cJSON_Delete(d); keepAs(SETTINGS_PATH, "/settings.unused");
@@ -277,7 +352,7 @@ static void v2SetupSettings() {
   } else {
     cJSON *d = nvsAsDoc(why, sizeof why);
     if (d) {
-      char msg[96]; docUpgrade(d, msg, sizeof msg);
+      char msg[256]; docUpgrade(d, msg, sizeof msg);
       NodeCfg c; cfgDefaults(c);
       cfgFromDoc(d, c, true, "NVS import");
       doc = d; cfg = c;
@@ -291,12 +366,12 @@ static void v2SetupSettings() {
       writeNow = fsOk;
     }
   }
-  if (!cfg.wifi_pass[0]) { genPass(cfg.wifi_pass, sizeof cfg.wifi_pass); writeNow = fsOk; OUT.println("# settings: made a setup password for this chip (shown when setup mode starts)"); }
+  if (strlen(cfg.wifi_pass) < 8) { strcpy(cfg.wifi_pass, WIFI_PASS_DEFAULT); writeNow = fsOk; OUT.println("# settings: setup password set to the default (hovernode)"); }   // v2.11: was random
   setSource = setWhy;
-  float savedCap = cfg.cap;
   cfgApplyGains(cfg);
-  cap = cfg.cap > CAP_BOOT_MAX ? CAP_BOOT_MAX : cfg.cap;             // as v1.6: never above 13 from flash
-  if (savedCap > CAP_BOOT_MAX) { strncat(setWhy, ", cap held to 13", sizeof setWhy - strlen(setWhy) - 1); }
+  cap = bootCap(cfg.cap);             // as v1.6: never above 13 from flash; v2.11: unless the speed unlock is on
+  if (capHeldFrom >= 0) { char t[48]; snprintf(t, sizeof t, ", cap held to 13 (%.1f saved)", capHeldFrom); strncat(setWhy, t, sizeof setWhy - strlen(setWhy) - 1); }   // Task 90
+  if (cfg.unlock) { strncat(setWhy, ", SPEED UNLOCKED", sizeof setWhy - strlen(setWhy) - 1); OUT.printf("# settings: SPEED UNLOCKED: cap %.1f %% as saved, speeds up to %.0f turns/s\n", cap, SPEED_CEIL); }
   if (writeNow) {
     char keepWhy[96]; snprintf(keepWhy, sizeof keepWhy, "%s", setWhy);
     if (v2SaveDoc()) snprintf(setWhy, sizeof setWhy, "%s, written to the settings file", keepWhy);
@@ -310,7 +385,7 @@ static void v2Load() {
   NodeCfg before = cfg;
   if (loadFile(true, why, sizeof why)) {
     cfgApplyGains(cfg);
-    cap = cfg.cap > CAP_BOOT_MAX ? CAP_BOOT_MAX : cfg.cap;
+    cap = bootCap(cfg.cap);
     v2ApplyRuntime(false);
   } else cfg = before;
   snprintf(setWhy, sizeof setWhy, "%s", why);
@@ -331,6 +406,8 @@ static bool presetBuiltin(const char *name, NodeCfg &c) {
   cfgDefaults(c);
   if (!strcmp(name, "C")) { cfgSetC(c); return true; }
   if (!strcmp(name, "D48")) { cfgSetD48(c); return true; }
+  if (!strcmp(name, "motorA")) { cfgSetMotorA(c); return true; }   // v2.11: set C (today's defaults)
+  if (!strcmp(name, "motorB")) { cfgSetMotorB(c); return true; }   // v2.11: the bench board's set for motor B (Task 72)
   return false;
 }
 static cJSON *presetsObj(bool create) {
@@ -342,7 +419,8 @@ static cJSON *presetsObj(bool create) {
 static void presetCmd(const char *a) {
   char why[128];
   if (!strcmp(a, "list")) {
-    OUT.print("# presets: C (built in: set C, Task 53), D48 (built in: set C x 38.5/53.34, Task 56)");
+    OUT.print("# presets: C (built in: set C, Task 53), D48 (built in: set C x 38.5/53.34, Task 56), motorA (built in: set C), "
+              "motorB (built in: kp 1.55 ki 23.8 kv 5.45 d0 0.78, Task 72)");
     cJSON *p = presetsObj(false);
     for (cJSON *it = p ? p->child : nullptr; it; it = it->next) OUT.printf(", %s", it->string);
     OUT.printf(" | in use: %s\n", cfg.gainset[0] ? cfg.gainset : "-");
@@ -417,7 +495,7 @@ static void importFinish() {
   cJSON *d = cJSON_Parse(importBuf.c_str());
   importBuf = "";
   if (!d || !cJSON_IsObject(d)) { if (d) cJSON_Delete(d); OUT.println("# cfg import: not valid JSON, nothing changed"); return; }
-  char msg[96];
+  char msg[256];
   int up = docUpgrade(d, msg, sizeof msg);
   if (up < 0) { cJSON_Delete(d); OUT.printf("# cfg import refused: %s; nothing changed\n", msg); return; }
   if (up > 0) OUT.printf("# cfg import: %s\n", msg);
@@ -438,9 +516,9 @@ static void importFinish() {
   if (cJSON_IsNumber(sv)) cJSON_DeleteItemFromObjectCaseSensitive(d, "saves");   // this chip's own count stays
   if (doc) cJSON_Delete(doc);
   doc = d; cfg = c;
-  if (!cfg.wifi_pass[0]) genPass(cfg.wifi_pass, sizeof cfg.wifi_pass);
+  if (strlen(cfg.wifi_pass) < 8) strcpy(cfg.wifi_pass, WIFI_PASS_DEFAULT);
   cfgApplyGains(cfg);
-  cap = cfg.cap;
+  cap = cfg.cap; capHeldFrom = -1;
   v2ApplyRuntime(false);
   char unk[160]; int nu = docUnknown(doc, unk, sizeof unk);
   OUT.printf("# cfg import: accepted (%d value(s) refused, %d unknown key(s) kept%s%s); in use, cfg save to keep\n",
@@ -462,6 +540,8 @@ static void cfgShow() {
     used += w;
   }
   if (used) OUT.printf("# cfg%s\n", line);
+  if (capHeldFrom >= 0) OUT.printf("# cfg cap: %.1f %% saved, %.1f %% in force (held at boot: the speed unlock %s; a save keeps %.1f)\n",
+                                   capHeldFrom, cap, cfg.unlock ? "was off then" : "is off", capHeldFrom);   // Task 90
 }
 static void cfgSetCmd(char *a) {
   char *sp = strchr(a, ' ');
@@ -474,6 +554,9 @@ static void cfgSetCmd(char *a) {
   char why[160];
   if (!k) {
     if (!strcmp(key, "sim")) OUT.println("# cfg set refused: sim is not a setting (use sim on|off; it is off at every boot)");
+    else if (!strcmp(key, "ramp_up") || !strcmp(key, "ramp_down"))      // Task 91
+      OUT.printf("# cfg set refused: %s (turns/s per s) is now %s_s, seconds from %s (top speed %.2f turns/s: %s_s = %.2f / your rate)\n",
+                 key, key, key[5] == 'u' ? "stop to top speed" : "top speed to stop", cfg.speed_max, key, cfg.speed_max);
     else OUT.printf("# cfg set refused: %s is not a setting (cfg show lists them)\n", key);
     return;
   }
@@ -481,13 +564,19 @@ static void cfgSetCmd(char *a) {
   cfgCapture();
   NodeCfg c = cfg;
   if (!cfgSetStr(c, k, val, why, sizeof why)) { OUT.printf("# cfg set refused: %s\n", why); return; }
+  int lowered = (!strcmp(key, "unlock") && !c.unlock) ? cfgLockSpeeds(c) : 0;   // v2.11: off = speeds back to 3 at most
   if (!cfgCross(c, why, sizeof why)) { OUT.printf("# cfg set refused: %s\n", why); return; }
   cfg = c;
   cfgApplyGains(cfg);
-  if (!strcmp(key, "cap")) cap = cfg.cap;
-  v2ApplyRuntime(false);
+  if (!strcmp(key, "cap")) { cap = cfg.cap; capHeldFrom = -1; }   // Task 90: set by hand: the hold ends
+  if (cfgResetsDrive(k)) v2ApplyRuntime(false);   // Task 82: name, machine, position ... (CF_NODRIVE) leave the drive alone
   char v[80]; cfgGetStr(cfg, k, v, sizeof v, true);
   OUT.printf("# cfg %s=%s (in use; cfg save to keep)\n", key, v);
+  if (lowered) OUT.printf("# cfg unlock=false: %d speed setting(s) above %.0f turns/s brought back to %.0f (speed_max=%g drive_max=%g vmax=%g)\n",
+                          lowered, SPEED_LOCKED_MAX, SPEED_LOCKED_MAX, cfg.speed_max, cfg.drive_max, cfg.vmax);
+  if (!strcmp(key, "unlock")) OUT.printf("# speed unlock %s: %s\n", cfg.unlock ? "ON" : "off",
+                                         cfg.unlock ? "speeds up to 30 turns/s; after cfg save the saved cap comes back at boot (up to 100 %)"
+                                                    : "speeds at most 3 turns/s; the cap comes back at 13 % or less at boot");
 }
 
 // ---------------------------------------------------------------- on-board tests of the JSON side (cfg selftest)
@@ -508,7 +597,6 @@ static bool cfgUnsaved() {
   if (!cfgSavedOk) return true;
   cfgCapture();
   NodeCfg a = cfg, b = cfgSaved;
-  if (b.cap > CAP_BOOT_MAX && a.cap == CAP_BOOT_MAX) a.cap = b.cap;
   char diff[8];
   return !sameCfg(a, b, diff, sizeof diff);
 }
@@ -550,7 +638,7 @@ static void cfgSelftest() {
   if (u) cJSON_Delete(u);
   // 5 schema 1 (v1.6 set) upgraded
   u = cJSON_Parse("{\"schema\":1,\"saves\":2,\"set\":{\"cpr\":328,\"kp\":4,\"ki\":60,\"kv\":14,\"d0\":2,\"kb\":25,\"kbe\":0.03,\"lgd\":1500,\"cap\":20}}");
-  char msg[96]; int up = docUpgrade(u, msg, sizeof msg);
+  char msg[256]; int up = docUpgrade(u, msg, sizeof msg);
   cfgDefaults(c); r = cfgFromDoc(u, c, false, "");
   snprintf(d, sizeof d, "%s; kp %.2f ki %.2f cap %.1f set-left=%d", msg, c.kp, c.ki, c.cap, cJSON_GetObjectItem(u, "set") != nullptr);
   stCheck(up == 1 && r == 0 && c.kp == 4.0f && c.ki == 60.0f && c.cap == 20.0f && !cJSON_GetObjectItem(u, "set") &&
@@ -560,6 +648,15 @@ static void cfgSelftest() {
   u = cJSON_Parse("{\"schema\":3,\"kp\":1}");
   up = docUpgrade(u, msg, sizeof msg);
   stCheck(up == -1, "schema 3 (newer) refused", msg);
+  cJSON_Delete(u);
+  // 6b Task 91: v2.11 ramps (turns/s per s) become seconds at the same rate for the file's top speed
+  u = cJSON_Parse("{\"schema\":2,\"speed_max\":16,\"ramp_up\":4,\"ramp_down\":12}");
+  up = docUpgrade(u, msg, sizeof msg);
+  cfgDefaults(c); c.unlock = 1; r = cfgFromDoc(u, c, false, "");
+  snprintf(d, sizeof d, "%s; ramp_up_s %.3f ramp_down_s %.3f old-left=%d", msg, c.ramp_up_s, c.ramp_down_s,
+           cJSON_GetObjectItem(u, "ramp_up") != nullptr || cJSON_GetObjectItem(u, "ramp_down") != nullptr);
+  stCheck(up == 1 && c.ramp_up_s == 4.0f && fabsf(c.ramp_down_s - 1.33f) < 0.001f && !cJSON_GetObjectItem(u, "ramp_up") &&
+          !cJSON_GetObjectItem(u, "ramp_down"), "v2.11 ramps converted to seconds", d);
   cJSON_Delete(u);
   u = cJSON_Parse("{\"kp\":1}"); up = docUpgrade(u, msg, sizeof msg); stCheck(up == -2, "no schema refused", msg); cJSON_Delete(u);
   // 7 sim never kept
@@ -599,15 +696,33 @@ static void cfgSelftest() {
     stCheck(r == 0 && sameCfg(c, e, d, sizeof d), "NVS v1 set C imports as set C", d);
     cJSON_Delete(x);
   }
+  // 11 v2.11: a file with a speed above 3 and unlock true, in any order of the text, is taken (unlock comes first in
+  // the table); without unlock the speed is refused and the default kept
+  u = cJSON_Parse("{\"schema\":2,\"speed_max\":12,\"vmax\":8,\"unlock\":true}");
+  cfgDefaults(c); r = cfgFromDoc(u, c, false, ""); cr = cfgCross(c, d, sizeof d);
+  snprintf(d, sizeof d, "refused %d, unlock %ld speed_max %g vmax %g", r, (long)c.unlock, c.speed_max, c.vmax);
+  stCheck(r == 0 && cr && c.unlock && c.speed_max == 12.0f && c.vmax == 8.0f, "unlocked speeds from a file (any key order)", d);
+  cJSON_Delete(u);
+  u = cJSON_Parse("{\"schema\":2,\"speed_max\":12}");
+  cfgDefaults(c); r = cfgFromDoc(u, c, false, "");
+  snprintf(d, sizeof d, "refused %d, speed_max %g", r, c.speed_max);
+  stCheck(r == 1 && c.speed_max == 1.0f, "speed above 3 without unlock refused", d);
+  cJSON_Delete(u);
+  // 12 v2.11: the defaults carry the public setup password and the unlock off
+  cfgDefaults(c);
+  stCheck(!strcmp(c.wifi_pass, WIFI_PASS_DEFAULT) && !c.unlock && c.ibus_auto == 0, "defaults: password hovernode, unlock off, no handover", "");
   OUT.printf("# cfg selftest: %d pass, %d fail\n", stPass, stFail);
 }
 
 static bool v2SimCmd(const char *a);     // v2_input.ino
+static bool mmCmd(const char *a);        // v2_meas.ino (v2.11)
 static bool v2InjectCmd(const char *a);  // v2_input.ino
+static bool v2IbRawCmd(const char *a);   // v2_input.ino (Task 76)
 static bool v2WifiCmd(const char *a);    // v2_wifi.ino
 static void v2EnctestCmd(const char *a); // v2_wifi.ino
 static void v2InputStatus();             // v2_input.ino
 static void v2Identify();                // v2_wifi.ino
+static bool v2LedCmd(const char *a);     // v2_wifi.ino (Task 90)
 static void loopTimePrint(const char *tag);
 static void loopTimeReset();
 static void webTrace(bool on);                            // Task 60 (v2_wifi.ino)
@@ -616,7 +731,7 @@ static bool presetsDirty = true;                          // Task 60: the preset
 static bool v2Command(char *s) {
   char why[160];
   if (!strcmp(s, "cfg") || !strcmp(s, "cfg help")) {
-    OUT.println("# cfg show | cfg get <key> | cfg set <key> <value> | cfg save | cfg load | cfg defaults | cfg export | cfg import | cfg selftest | cfg files | cfg describe [key] | also: preset, sim, inject, input, wifi, enctest, identify, looptime");
+    OUT.println("# cfg show | cfg get <key> | cfg set <key> <value> | cfg save | cfg load | cfg defaults | cfg factory confirm | cfg export | cfg import | cfg selftest | cfg files | cfg describe [key] | also: preset, motor, sim, inject, input, wifi, enctest, identify, looptime");
     return true;
   }
   if (!strncmp(s, "cfg ", 4)) {
@@ -630,6 +745,10 @@ static bool v2Command(char *s) {
     }
     else if (!strncmp(a, "set ", 4)) cfgSetCmd(a + 4);
     else if (!strcmp(a, "save")) {
+      // Task 82: as v1.6's save: only with the loop off, duty 0 and no test running (the page's Save comes here too)
+      if (!cfgSaveAllowed(target, duty, loopMode != LOOP_OFF, revPhase != REV_OFF || btPhase != BT_OFF)) {
+        OUT.println("# cfg save refused: loop off and duty 0 first (the wheel is being driven)"); return true;
+      }
       if (v2SaveDoc()) { String t; fileRead(SETTINGS_PATH, t); OUT.printf("# cfg saved: %s, save #%lu, schema %d, %u bytes\n", SETTINGS_PATH, (unsigned long)setSaves, CFG_SCHEMA, (unsigned)t.length()); }
       else OUT.println("# cfg save FAILED (file system)");
     }
@@ -641,8 +760,17 @@ static bool v2Command(char *s) {
       if (!v2Stopped(why, sizeof why)) { OUT.printf("# cfg defaults refused: %s\n", why); return true; }
       char pass[64]; strcpy(pass, cfg.wifi_pass);
       cfgDefaults(cfg); strcpy(cfg.wifi_pass, pass);
-      cfgApplyGains(cfg); cap = cfg.cap; v2ApplyRuntime(false);
+      cfgApplyGains(cfg); cap = cfg.cap; capHeldFrom = -1; v2ApplyRuntime(false);
       OUT.println("# cfg defaults: every setting at its default (setup password kept; presets and unknown keys kept); in use, cfg save to keep");
+    }
+    else if (!strcmp(a, "factory") || !strncmp(a, "factory ", 8)) {   // v2.11 (Task 89): factory settings
+      if (strcmp(a, "factory confirm")) { OUT.println("# cfg factory: every setting to its default, the setup password (hovernode) and the speed unlock (off) included, saved at once; presets kept. Send cfg factory confirm"); return true; }
+      if (!v2Stopped(why, sizeof why)) { OUT.printf("# cfg factory refused: %s\n", why); return true; }
+      cfgDefaults(cfg);
+      cfgApplyGains(cfg); cap = cfg.cap; capHeldFrom = -1; v2ApplyRuntime(false);
+      presetsDirty = true;
+      if (v2SaveDoc()) OUT.printf("# cfg factory: every setting at its default, setup password hovernode, speed unlock off; saved (save #%lu; the old file kept as /settings.prev.json)\n", (unsigned long)setSaves);
+      else OUT.println("# cfg factory: every setting at its default (in use), but the save FAILED (file system)");
     }
     else if (!strcmp(a, "export")) {
       String t;
@@ -657,7 +785,7 @@ static bool v2Command(char *s) {
       OUT.println("# cfg export end");
 #if ARDUINO_USB_CDC_ON_BOOT
       Serial.flush();
-      Serial.setTxTimeoutMs(0);
+      Serial.setTxTimeoutMs(USB_TX_TIMEOUT_MS);   // v2.10b: back to the normal timeout (was 0)
 #endif
     }
     else if (!strcmp(a, "import")) {
@@ -684,7 +812,7 @@ static bool v2Command(char *s) {
                    k->wordHelp ? " Choices: " : "", k->wordHelp ? k->wordHelp : "");
       }
 #if ARDUINO_USB_CDC_ON_BOOT
-      if (!one && v2Out == &Serial) { Serial.flush(); Serial.setTxTimeoutMs(0); }
+      if (!one && v2Out == &Serial) { Serial.flush(); Serial.setTxTimeoutMs(USB_TX_TIMEOUT_MS); }   // v2.10b: was 0
 #endif
     }
     else if (!strcmp(a, "files")) {
@@ -704,13 +832,16 @@ static bool v2Command(char *s) {
     else OUT.printf("# cfg: %s? (cfg help)\n", a);
     return true;
   }
+  if (!strncmp(s, "motor", 5) && (s[5] == ' ' || !s[5])) return mmCmd(s[5] ? s + 6 : "");   // v2.11 (v2_meas.ino)
   if (!strncmp(s, "preset", 6) && (s[6] == ' ' || !s[6])) { presetCmd(s[6] ? s + 7 : ""); presetsDirty = true; return true; }   // Task 60: page list rebuilt
   if (!strncmp(s, "sim", 3) && (s[3] == ' ' || !s[3])) return v2SimCmd(s[3] ? s + 4 : "");
   if (!strncmp(s, "inject", 6) && (s[6] == ' ' || !s[6])) return v2InjectCmd(s[6] ? s + 7 : "");
+  if (!strncmp(s, "ibraw", 5) && (s[5] == ' ' || !s[5])) return v2IbRawCmd(s[5] ? s + 6 : "");
   if (!strncmp(s, "wifi", 4) && (s[4] == ' ' || !s[4])) return v2WifiCmd(s[4] ? s + 5 : "");
   if (!strncmp(s, "enctest", 7)) { v2EnctestCmd(s + 7); return true; }
   if (!strcmp(s, "input")) { v2InputStatus(); return true; }
   if (!strcmp(s, "identify")) { v2Identify(); return true; }
+  if (!strncmp(s, "led", 3) && (s[3] == ' ' || !s[3])) return v2LedCmd(s[3] ? s + 4 : "");   // Task 90
   if (!strcmp(s, "looptime")) { loopTimePrint(""); loopTimeReset(); return true; }
   if (!strncmp(s, "lpdiag", 6)) {                         // Task 60: loop() profile and web request trace
     const char *a = s + 6; while (*a == ' ') a++;

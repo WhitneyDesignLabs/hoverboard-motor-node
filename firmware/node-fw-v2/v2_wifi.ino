@@ -3,9 +3,12 @@
 // Setup mode is OFF at every boot. On: hold BOOT (GPIO0) about 3 s, or "wifi on"; only with the wheel stopped
 // (duty 0, no loop or test, speed 0). Off: "wifi off", a second long press, or wifi_idle_s (default 300 s) with no
 // page request and no change in connected clients (an enctest run counts as activity).
-// While on: the node is an access point ONLY (it never joins a network): name WDL-<machine>-<position>-<last 4 of
-// chip ID> (WDL-node-<id> with no machine set), WPA2 with the chip's own setup password (made at first boot, printed
-// when setup mode starts, changeable with cfg set wifi_pass; never in Git). The wheel may not be commanded: serial
+// While on: the node is an access point ONLY (it never joins a network): name HoverNode-<machine>-<position>-<last 4
+// of chip ID> (HoverNode-<id> with no machine set; Task 79, was WDL-; at most 32 characters, see cfgApName in
+// src/cfgschema.h), WPA2 with the setup password (v2.11: hovernode on a new chip and after factory settings, public;
+// printed when setup mode starts; changeable with cfg set wifi_pass, and a changed one is a secret). BOOT held 10 s:
+// the password goes back to hovernode and is saved (nothing else changes), setup mode on with it; the LED flashes
+// green fast for 3 s (the 3 s press is unchanged: setup mode on or off). The wheel may not be commanded: serial
 // motion commands are refused and pot/ibus see an invalid input ("Wi-Fi setup mode on"), so safe start applies
 // after. LED (WS2812, GPIO48): slow blink while on, fast blink with a client connected, off otherwise; IDENTIFY
 // flashes it white for 10 s.
@@ -61,14 +64,26 @@ static void loopTimePrint(const char *tag) {
 }
 
 // ---------------------------------------------------------------- LED
+// Task 90: these boards' LED takes red first (RGB order). The core's rgbLedWrite() sends green first (the WS2812B's
+// GRB order), so on the bench board the green of the 10 s BOOT press showed red (Task 89); blue and white look the same in both
+// orders, which hid it. Every pattern now sends in this order and shows the colour the code names. `led <colour>`
+// shows one colour for 10 s, to check a board by eye.
+static const rgb_led_color_order_t LED_ORDER = LED_COLOR_ORDER_RGB;
 static int ledLast = -1;
+static uint32_t ledTestUntil = 0;
+static uint8_t ledTestRgb[3] = {0, 0, 0};
 static void ledSet(int on, uint8_t r, uint8_t g, uint8_t b) {
   int key = on ? (r << 16 | g << 8 | b) : 0;
   if (key == ledLast) return;
   ledLast = key;
-  rgbLedWrite(PIN_LED, on ? r : 0, on ? g : 0, on ? b : 0);
+  rgbLedWriteOrdered(PIN_LED, LED_ORDER, on ? r : 0, on ? g : 0, on ? b : 0);
 }
+static uint32_t passResetUntil = 0;     // v2.11: BOOT held 10 s: green, 10 flashes a second, for 3 s
 static void ledUpdate(uint32_t now) {
+  if (ledTestUntil && (int32_t)(now - ledTestUntil) < 0) { ledSet(1, ledTestRgb[0], ledTestRgb[1], ledTestRgb[2]); return; }   // Task 90
+  ledTestUntil = 0;
+  if (passResetUntil && (int32_t)(now - passResetUntil) < 0) { ledSet((now / 50) & 1, 0, 60, 0); return; }
+  passResetUntil = 0;
   if (identUntil && (int32_t)(now - identUntil) < 0) { ledSet((now / 100) & 1, 40, 40, 40); return; }
   identUntil = 0;
   if (!wifiOn) { if (ledLast > 0) ledSet(0, 0, 0, 0); return; }
@@ -84,7 +99,8 @@ static void ledUpdate(uint32_t now) {
 static TeePrint *webTee = nullptr;
 static String webRun(const char *line) {     // one command through the serial command path, reply captured
   static const char *const OK[] = {"cfg show", "cfg get ", "cfg set ", "cfg save", "cfg load", "cfg defaults", "cfg describe", "preset list",
-                                   "preset load ", "preset save ", "input", "identify", "wifi", "looptime"};
+                                   "preset load ", "preset save ", "input", "identify", "wifi", "looptime",
+                                   "cfg factory", "motor result", "motor save", "motor discard"};   // v2.11
   char buf[200];
   snprintf(buf, sizeof buf, "%s", line);
   for (char *p = buf; *p; p++) if (*p == '\r' || *p == '\n') *p = 0;
@@ -121,12 +137,26 @@ static void addDrive(cJSON *o) {
   cJSON_AddNumberToObject(dv, "late", wdLate);
   cJSON_AddNumberToObject(dv, "last_stop_ms", wdLastStopMs);
   cJSON_AddNumberToObject(dv, "stop_ago_ms", wdStopAt ? (double)(millis() - wdStopAt) : -1);   // the last stop, how long ago
+  // Task 74: BRAKE held (as the node last heard it), what letting go does, and whether the slider drives now (false
+  // while the page is armed but the drive waits for the slider at 0: brake_release neutral after a brake)
+  cJSON_AddBoolToObject(dv, "brk_held", wdBrkHeld);
+  cJSON_AddStringToObject(dv, "release", cfg.brake_release ? "neutral" : "resume");
+  cJSON_AddBoolToObject(dv, "ready", wdMode == WD_PAGE && drive.armed);
 }
+static void addMeasure(cJSON *o);   // v2.11, below
 static void addMotion(cJSON *o) {
   char why[128];
   cJSON_AddStringToObject(o, "mode", inWord());
-  cJSON_AddNumberToObject(o, "tps", roundf(lpVm / cpr * 1000.0f) / 1000.0f);
-  cJSON_AddNumberToObject(o, "vt", roundf(((inMode || wdMode != WD_OFF) ? drive.vt : (loopMode == LOOP_V ? lpVcmd / cpr : 0)) * 1000.0f) / 1000.0f);
+  cJSON_AddStringToObject(o, "fwd", cfg.fwd_dir ? "R" : "F");   // Task 73: also in the heartbeat reply
+  // Task 73: two signs, named. tps / vt: the count sign, as on USB and in the logs (+ = counts up = DIR R).
+  // tps_fwd / vt_fwd: the machine's sign, + = forward as fwd_dir says. The page shows only the _fwd values.
+  float fwdSign = cfg.fwd_dir == 0 ? -1.0f : 1.0f;      // fwd_dir F: forward counts down
+  float tpsC = roundf(lpVm / cpr * 1000.0f) / 1000.0f;
+  float vtC = roundf(speedTargetNow() * 1000.0f) / 1000.0f;   // Task 84: the same target as the R line's vt=
+  cJSON_AddNumberToObject(o, "tps", tpsC);
+  cJSON_AddNumberToObject(o, "vt", vtC);
+  cJSON_AddNumberToObject(o, "tps_fwd", tpsC * fwdSign + 0.0f);
+  cJSON_AddNumberToObject(o, "vt_fwd", vtC * fwdSign + 0.0f);
   cJSON_AddNumberToObject(o, "duty", roundf(duty * 10.0f) / 10.0f);
   cJSON_AddStringToObject(o, "dir", dirRev ? "R" : "F");
   cJSON_AddBoolToObject(o, "brake", brakeOn);
@@ -134,12 +164,52 @@ static void addMotion(cJSON *o) {
   cJSON_AddBoolToObject(o, "armed", inMode ? drive.armed : wdArmed);
   cJSON_AddStringToObject(o, "phase", (inMode || wdMode != WD_OFF) ? drive.phName() : "-");
   cJSON_AddBoolToObject(o, "hold", wdArmed);
+  // Task 84: the R line's en= rx= rxsame= (armed and phase above are the page's own, as before). Serial mode: en null;
+  // outside radio mode: rx "-" and rxsame null.
+  if (inMode && inLastOk) cJSON_AddBoolToObject(o, "en", inLast.enable); else cJSON_AddNullToObject(o, "en");
+  cJSON_AddStringToObject(o, "rx", rxWord(rxStateNow()));
+  if (inMode == 2) cJSON_AddNumberToObject(o, "rxsame", rxSameNow()); else cJSON_AddNullToObject(o, "rxsame");
   addDrive(o);
   char f[160] = "";
   if (faultWhy[0]) snprintf(f, sizeof f, "speed loop fault: %s (clear it with the enable input off and on, or clear on USB)", faultWhy);
   cJSON_AddStringToObject(o, "fault", f);
   cJSON_AddStringToObject(o, "lock", v2Stopped(why, sizeof why) ? "" : why);
+  cJSON_AddBoolToObject(o, "unlock", cfg.unlock != 0);   // v2.11: the speed unlock (the page shows a mark)
+  if (inMode == 2) cJSON_AddStringToObject(o, "src", ho.src == SRC_USB ? "usb" : "radio"); else cJSON_AddStringToObject(o, "src", "-");
+  addMeasure(o);
   cJSON_AddNumberToObject(o, "off_in_s", (long)cfg.wifi_idle_s - (long)((millis() - wifiActMs) / 1000));
+}
+// v2.11 (Task 89): motor measure, for the page (v2_meas.ino)
+static void addMeasure(cJSON *o) {
+  cJSON *m = cJSON_AddObjectToObject(o, "mm");
+  const char *st = mmOn ? "running" : mm.ph == MotorMeasure::DONE ? "done" : mm.ph == MotorMeasure::FAILED ? "failed" : "none";
+  cJSON_AddStringToObject(m, "st", st);
+  if (mm.ph == MotorMeasure::IDLE && !mmOn) return;
+  cJSON_AddStringToObject(m, "by", mmBy == 2 ? "page" : "usb");
+  cJSON_AddStringToObject(m, "ph", mm.phWord());
+  cJSON_AddStringToObject(m, "dir", mm.dir ? "R" : "F");
+  cJSON_AddStringToObject(m, "msg", mm.msg);
+  cJSON_AddStringToObject(m, "warn", mm.warn);
+  cJSON_AddBoolToObject(m, "proposed", mm.proposed);
+  cJSON_AddBoolToObject(m, "saved", mmSaved);
+  cJSON *rs = cJSON_AddArrayToObject(m, "res");
+  for (int d = 0; d < 2; d++) {
+    cJSON *r = cJSON_CreateObject();
+    cJSON_AddNumberToObject(r, "n", mm.res[d].n);
+    cJSON_AddNumberToObject(r, "start", roundf(mm.res[d].start * 100) / 100);
+    cJSON_AddNumberToObject(r, "slope", roundf(mm.res[d].slope * 10) / 10);
+    cJSON_AddNumberToObject(r, "zero", roundf(mm.res[d].zero * 100) / 100);
+    cJSON_AddItemToArray(rs, r);
+  }
+  if (mm.proposed) {
+    cJSON *p = cJSON_AddObjectToObject(m, "prop");
+    cJSON_AddNumberToObject(p, "kp", mm.kp); cJSON_AddNumberToObject(p, "ki", mm.ki);
+    cJSON_AddNumberToObject(p, "kv", mm.kv); cJSON_AddNumberToObject(p, "d0", mm.d0);
+    cJSON_AddNumberToObject(p, "slope", roundf(mm.S * 10) / 10);
+  }
+  cJSON *c = cJSON_AddObjectToObject(m, "cur");
+  cJSON_AddNumberToObject(c, "kp", roundf(mmCurKp * 100) / 100); cJSON_AddNumberToObject(c, "ki", roundf(mmCurKi * 10) / 10);
+  cJSON_AddNumberToObject(c, "kv", roundf(mmCurKv * 100) / 100); cJSON_AddNumberToObject(c, "d0", roundf(mmCurD0 * 100) / 100);
 }
 // Task 60: the drive part of the status after a heartbeat reply's first line (the page's poll pauses while armed)
 static void statusCompact(String &out) {
@@ -157,12 +227,16 @@ static void hStatus() {
   cJSON_AddStringToObject(o, "machine", cfg.machine);
   cJSON_AddStringToObject(o, "position", cfg.position);
   cJSON_AddStringToObject(o, "side", cfg.side ? "right" : "left");
-  cJSON_AddStringToObject(o, "fwd", cfg.fwd_dir ? "R" : "F");
   cJSON_AddStringToObject(o, "chip", chipId4);
   cJSON_AddStringToObject(o, "fw", VERSION);
+  cJSON_AddNumberToObject(o, "iface", NODE_IFACE_VERSION);   // Task 82
+  cJSON_AddNumberToObject(o, "flt", nodeFault());            // Task 82: latched fault code, 0 = none
+  cJSON_AddNumberToObject(o, "stop", stops.last);            // Task 82: code of the reason for the last stop
+  cJSON_AddNumberToObject(o, "stops", stops.count);          // Task 82: stops since boot
   cJSON_AddBoolToObject(o, "sim", simOn);
   cJSON_AddNumberToObject(o, "speed_max", cfg.speed_max);
   cJSON_AddNumberToObject(o, "cap", cap);
+  cJSON_AddBoolToObject(o, "pass_default", cfgPassIsDefault(cfg));   // v2.11: still the public hovernode
   addMotion(o);                                          // Task 60: shared with the heartbeat reply
   cJSON_AddStringToObject(o, "now", inMode ? inNow : "-");
   char note[160] = "";
@@ -175,7 +249,7 @@ static void hStatus() {
   if (inMode && inLastOk) {
     cJSON_AddNumberToObject(in, "cmd", roundf(inLast.cmd * 1000.0f) / 1000.0f);
     cJSON_AddBoolToObject(in, "enable", inLast.enable);
-    cJSON_AddBoolToObject(in, "brake", inLast.brakeReq);
+    cJSON_AddBoolToObject(in, "brake", inLast.brakeReq || inLast.brakeIn);   // Task 74: brakeIn is the brake input
     cJSON_AddBoolToObject(in, "valid", inLast.valid);
   }
   if (inMode == 1) {
@@ -197,6 +271,15 @@ static void hStatus() {
     cJSON_AddNumberToObject(q, "good", ibp.good);
     cJSON_AddNumberToObject(q, "bad", ibp.bad);
     cJSON_AddNumberToObject(q, "age", ibusHave ? millis() - ibusLastGoodMs : 0);
+    cJSON_AddNumberToObject(q, "same_ms", ibFrozen.ageMs(millis()));          // Task 77: frames unchanged for
+    cJSON_AddNumberToObject(q, "frozen_ms", cfg.ibus_frozen_ms);               // the stop limit (0 = off)
+    cJSON_AddBoolToObject(q, "frozen", ibFrozen.latched);
+    cJSON_AddBoolToObject(q, "flag_rule", cfg.ibus_flag_lost != 0);          // Task 79: the lost-link mark: rule on,
+    cJSON_AddNumberToObject(q, "flag_ch", ibp.flagCh);                          // the channel with it in the last
+    cJSON_AddNumberToObject(q, "flag_word", ibp.flagWord);                      // frame (0 = none) and its word,
+    cJSON_AddNumberToObject(q, "flag_n", ibp.flaggedFrames);                    // frames with it so far,
+    cJSON_AddNumberToObject(q, "flag_last_ch", ibp.lastFlagCh);                 // the last one seen
+    cJSON_AddNumberToObject(q, "flag_last_word", ibp.lastFlagWord);
     const int32_t chs[5] = {cfg.ibus_thr, cfg.ibus_steer, cfg.ibus_brake, cfg.ibus_enable, cfg.ibus_range};
     const char *const nm[5] = {"thr", "steer", "brake", "en", "range"};
     for (int i = 0; i < 5; i++) {
@@ -206,6 +289,10 @@ static void hStatus() {
     }
     cJSON_AddNumberToObject(q, "thr", roundf(ibusNorm(ibp.chan(cfg.ibus_thr), cfg.ibus_dead_us) * 1000.0f) / 1000.0f);
     cJSON_AddNumberToObject(q, "steer", cfg.ibus_steer ? roundf(ibusNorm(ibp.chan(cfg.ibus_steer), cfg.ibus_dead_us) * 1000.0f) / 1000.0f : 0);
+    cJSON_AddNumberToObject(q, "ch14", ibusHave ? ibp.chan(14) : 0);                // v2.11: channel 14 (FS-A8S: signal), display only
+    cJSON_AddNumberToObject(q, "auto_ch", cfg.ibus_auto);                         // v2.11: the handover switch
+    cJSON_AddNumberToObject(q, "auto_us", cfg.ibus_auto ? ibp.chan(cfg.ibus_auto) : 0);
+    cJSON_AddBoolToObject(q, "usb_v", ho.haveV);
   }
   if (inMode == 2) {                                     // Task 61: the speed range (inputs panel and dashboard)
     cJSON *rg = cJSON_AddObjectToObject(o, "range");
@@ -236,6 +323,7 @@ static void cfgDescBuild() {
     cJSON_AddStringToObject(e, "k", k->key);
     cJSON_AddStringToObject(e, "t", TN[k->type]);
     cJSON_AddNumberToObject(e, "m", (k->flags & CF_MOTION) ? 1 : 0);
+    cJSON_AddNumberToObject(e, "nd", (k->flags & CF_NODRIVE) ? 1 : 0);   // Task 82: changes nothing in a running drive
     if (k->type == CT_FLOAT || k->type == CT_INT) { cJSON_AddNumberToObject(e, "lo", k->lo); cJSON_AddNumberToObject(e, "hi", k->hi); }
     if (k->type == CT_ENUM) cJSON_AddStringToObject(e, "w", k->words);
     // Task 59: the description; the page is built from these (no list of settings in the page itself)
@@ -302,7 +390,7 @@ static void hCfg() {
   if (vt) cJSON_free(vt);
   web->send(200, "application/json", out);
 }
-// Task 59 Stage 3: the drive panel (arm | beat | disarm | stop | brake <page token> [slider]); see v2_input.ino
+// Task 59 Stage 3: the drive panel (arm | beat | disarm | stop | brake <page token> [slider] [seq] [flags]); see v2_input.ino
 static void hDrive() {
   webAct();
   String r = wdCmd(web->arg("plain").c_str(), web->remoteIp());
@@ -377,12 +465,12 @@ static bool wifiStart(const char *by) {
   if (wifiOn) { OUT.println("# wifi: setup mode is already on"); return false; }
   if (encRunning()) { OUT.println("# wifi on refused: enctest is running"); return false; }
   if (!v2Stopped(why, sizeof why)) { OUT.printf("# wifi on refused: %s\n", why); return false; }
-  if (strlen(cfg.wifi_pass) < 8) { genPass(cfg.wifi_pass, sizeof cfg.wifi_pass); }
+  if (strlen(cfg.wifi_pass) < 8) strcpy(cfg.wifi_pass, WIFI_PASS_DEFAULT);   // v2.11 (was a random one)
   cfgApName(cfg, chipId4, apName, sizeof apName);
   WiFi.persistent(false);                 // nothing about the AP is written to NVS
   WiFi.mode(WIFI_AP);
   bool ok = WiFi.softAP(apName, cfg.wifi_pass);           // channel 1, 4 clients, WPA2-PSK
-  // 8.5 dBm, not the default 20: on the test board the AP was not heard at all at 20 dBm while v1.6's pins were driven
+  // 8.5 dBm, not the default 20: on a bare board the AP was not heard at all at 20 dBm while v1.6's pins were driven
   // (GPIO6 low, GPIO7 high, GPIO8 low), and was heard every time at 8.5 dBm (Task 58 Stage 4). A phone at the
   // machine is close; the lower power is also kinder to the 3.3 V supply.
   if (ok) WiFi.setTxPower(WIFI_POWER_8_5dBm);
@@ -582,7 +670,7 @@ static bool v2WifiCmd(const char *a) {
   if (!*a) {
     OUT.printf("# wifi %s | ap %s | clients %d | %s | setup password: %s\n", wifiWord(), wifiOn ? apName : "-", wifiClients,
                wifiOn ? (String("off in ") + String((long)cfg.wifi_idle_s - (long)((millis() - wifiActMs) / 1000)) + " s with no activity").c_str() : "off at boot; wifi on or hold BOOT 3 s",
-               cfg.wifi_pass[0] ? "set (shown when setup mode starts)" : "none");
+               cfgPassIsDefault(cfg) ? "hovernode (the default)" : "changed (shown when setup mode starts)");
     return true;
   }
   if (!strcmp(a, "on")) { wifiStart("command"); return true; }
@@ -638,9 +726,10 @@ static void v2WifiSetup() {
 }
 static void v2WifiLoop(uint32_t now) {
   loopTimeTick();
-  // BOOT button: held 3 s toggles setup mode (once per press)
+  // BOOT button: held 3 s toggles setup mode (once per press). v2.11: held on to 10 s: the setup password back to
+  // hovernode, saved (only that key in the file), setup mode on with it; the LED flashes green fast for 3 s.
   static uint32_t downMs = 0;
-  static bool fired = false;
+  static bool fired = false, fired10 = false;
   bool down = (injSw[3] >= 0 ? injSw[3] : digitalRead(PIN_BOOT)) == LOW;   // inject sw boot 0 = held (test)
   if (down) {
     if (!downMs) downMs = now ? now : 1;
@@ -649,7 +738,16 @@ static void v2WifiLoop(uint32_t now) {
       Serial.println("# BOOT held 3 s");
       if (wifiOn) wifiStop("BOOT long press"); else wifiStart("BOOT long press");
     }
-  } else { downMs = 0; fired = false; }
+    if (!fired10 && now - downMs >= 10000) {
+      fired10 = true;
+      passResetUntil = (now + 3000) ? now + 3000 : 1;
+      bool saved = savePassOnly(WIFI_PASS_DEFAULT);
+      Serial.printf("# BOOT held 10 s: setup password back to the default (hovernode), %s; nothing else changed; setup mode on\n",
+                    saved ? "saved" : "NOT saved (file system)");
+      if (wifiOn && !wifiEnding) wifiDown("BOOT held 10 s: the access point restarts with the default password");
+      if (!wifiOn && !wifiEnding) wifiStart("BOOT held 10 s");
+    }
+  } else { downMs = 0; fired = false; fired10 = false; }
   if (wifiOn) {
     lpdMark("wifi-pre");
     web->serve();
@@ -668,11 +766,31 @@ static void v2WifiLoop(uint32_t now) {
       wifiDown(wifiEndWhy); return;
     }
     if (wifiEnding) return;
-    if (wdArmed) wifiActMs = millis();                 // Task 59: no time-out while the drive panel is armed
+    if (wdArmed || mmOn) wifiActMs = millis();         // Task 59: no time-out while the drive panel is armed (v2.11: or measuring)
     if ((int32_t)(millis() - wifiActMs) > (int32_t)(cfg.wifi_idle_s * 1000)) wifiStop("no activity");   // millis(): now may predate a start in this pass
   }
   encLoop(now);
   lpdMark("wifi-end");
   ledUpdate(now);
 }
+static bool v2LedCmd(const char *a) {   // Task 90: led red|green|blue|white|off: one colour for 10 s (the colour order check)
+  static const char *const N[] = {"red", "green", "blue", "white", "off"};
+  static const uint8_t C[][3] = {{60, 0, 0}, {0, 60, 0}, {0, 0, 60}, {40, 40, 40}, {0, 0, 0}};
+  for (int i = 0; i < 5; i++) if (!strcmp(a, N[i])) {
+    memcpy(ledTestRgb, C[i], 3); ledTestUntil = i < 4 ? millis() + 10000 : 0;
+    if (i == 4) ledSet(0, 0, 0, 0);   // dark; the normal pattern takes over on the next pass
+    OUT.printf("# led %s%s (colour order RGB)\n", N[i], i < 4 ? " for 10 s" : ": back to the normal pattern");
+    return true;
+  }
+  OUT.println("# led: usage led red|green|blue|white|off (one colour for 10 s)");
+  return true;
+}
 static void v2Identify() { identUntil = millis() + 10000; OUT.println("# identify: LED flashes white for 10 s"); }
+// Task 82: id -- who this node is, one line, no side effects, every mode. No password.
+static void v2IdCmd() {
+  uint64_t m64 = ESP.getEfuseMac();
+  const uint8_t *m = (const uint8_t *)&m64;
+  char line[200];
+  formatIdLine(line, sizeof line, m, FW_V2_BUILD, cfg.name, cfg.machine, cfg.position, cfg.side != 0, cfg.fwd_dir != 0, inWord(), cfg.unlock != 0);
+  Serial.println(line);
+}

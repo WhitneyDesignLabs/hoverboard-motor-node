@@ -1,0 +1,7 @@
+# SHA-256 of the images tested on the bench nodes (firmware v2.12b-t91, 2026-12-20). The images themselves are
+# not published: the build tools put the build PC's folder paths into them. Built from this source with Arduino
+# core esp32 3.2.1, the app is 1,195,002 bytes and its appended image hash is
+# e50842e4a02d816627e476624f462e5537d6ab64204b4ab73c372c009ad7c41d. A build on another PC differs in those paths.
+6134d820e064a3ed58c159186a136fc989625fe7fac053799197229d625ad459 *node-fw-v2.ino.bin
+71242cb75e7388e23b901146ba56790eb8ab9b0667e1cbc3c28e6770fe60296f *node-fw-v2.ino.bootloader.bin
+0a8b5720e7b77ff11f1462458c3a509dee79224e5279898f26d6a2e3ae0517b7 *node-fw-v2.ino.partitions.bin

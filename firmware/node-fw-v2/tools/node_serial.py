@@ -8,15 +8,32 @@
 
 Written for a bare board with nothing wired (no motor, no RioRand).
 """
+import os
 import re
 import time
 
 import serial
 
+# Task 72: on the bench board, closing a port opened with DTR/RTS high reset the chip (boot 3 -> 4, and again 4 -> 5).
+# NODE_LINES_LOW=1 opens the port with DTR and RTS held low (as the bench logger does): open and close then leave the
+# chip alone (checked three times, 15 Dec). reset() still works: it sets the lines itself.
+LINES_LOW = os.environ.get("NODE_LINES_LOW") == "1"
+
+
+def _open(port, baud):
+    if not LINES_LOW:
+        return serial.Serial(port, baud, timeout=0.02)
+    s = serial.Serial()
+    s.port, s.baudrate, s.timeout = port, baud, 0.02
+    s.dtr = False
+    s.rts = False
+    s.open()
+    return s
+
 
 class Node:
     def __init__(self, port, logpath=None, baud=115200):
-        self.s = serial.Serial(port, baud, timeout=0.02)
+        self.s = _open(port, baud)
         self.log = open(logpath, "a", encoding="utf-8") if logpath else None
         self.buf = b""
         self.lines = []          # (t, line) received since the last mark()
@@ -114,7 +131,7 @@ class Node:
             pass
         for _ in range(50):
             try:
-                self.s = serial.Serial(port, 115200, timeout=0.02)
+                self.s = _open(port, 115200)
                 return
             except serial.SerialException:
                 time.sleep(0.1)

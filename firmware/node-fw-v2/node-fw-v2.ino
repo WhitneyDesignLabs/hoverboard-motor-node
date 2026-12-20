@@ -6,6 +6,28 @@
 // Build (Task 59 on): FQBN esp32:esp32:esp32s3:USBMode=hwcdc,CDCOnBoot=cdc,PSRAM=enabled,PartitionScheme=min_spiffs
 // (two 1920 KB app slots, 128 KB LittleFS "spiffs", NVS at 0x9000 as before). Flash with ../node-test/flash_s3.py,
 // which writes the table that comes with the build. Task 58 builds used the default table (1280 KB slots).
+// v2.8 (Task 82): in serial mode the 1 s command watchdog is fed only by k and the motion commands (v, p, pos, wig,
+// rev, stopcmp, brakerev, brakep), no longer by any line (src/nodeiface.h); "id" prints who the node is; R and status
+// lines end in flt= stop= stops= (codes in src/nodeiface.h and NODE-INTERFACE.md); cfg save only when stopped; a cfg
+// set of a setting that cannot change the drive (CF_NODRIVE) leaves a pot or radio drive running.
+// v2.9 (Task 84): R lines end in vt= en= arm= ph= rx= rxsame= (drive and radio state, src/nodeiface.h); the `s`, `input`
+// and R lines are built first and go to USB in one write, whole or not at all (WholeLines, src/nodeiface.h); the USB TX
+// ring is 8192 bytes (it was the core's 256, shorter than an `s` line: that is what tore them), purged when nobody reads.
+// v2.10 (Task 86): no purge (it lost about 1 idle R line in 16 on the board, Task 85); with nobody reading, the core
+// keeps the newest bytes; `usbstat` prints the USB line counters (src/nodeiface.h WholeLines). Nothing else changed.
+// v2.10b (Task 86, round 2): the core's TX timeout is 5 ms, not 0. On the bench board v2.10 blocked the loop for 11.3 s: with
+// a host attached but not reading and the ring full, core 3.2.1's write() waits until a reader comes back when the
+// timeout is 0 (its give-up count starts at 0 and wraps). With 5 ms it gives up after 5 ms and keeps the newest bytes.
+// v2.11 (Task 89, the phase-1 freeze candidate; interface version 4). Every new setting at its default behaves as
+// v2.10b, except the channel line (ibus_line_ms 500: radio mode only). New:
+//   - speed unlock (cfg unlock, off by default): on, the saved cap comes back at boot (up to 100 %) and speeds may go
+//     to 30 turns/s (src/cfgschema.h SPEED_CEIL says why); off, exactly as before (13 % at boot, 3 turns/s);
+//   - setup password hovernode on a new chip and after factory settings; BOOT held 10 s puts it back (v2_wifi.ino);
+//   - cfg factory confirm: every setting to its default, password and unlock included (the page has the button);
+//   - motor measure: the start duty and counts/s per % in both directions, gains proposed by the Task 72 scaling,
+//     applied only on motor save (v2_meas.ino, src/motormeas.h); presets motorA and motorB built in;
+//   - radio-to-USB handover (ibus_auto): a radio switch hands the speed target to USB v; R ends in src=; stop code 18;
+//   - the channel line C in radio mode (ibus_line_ms); pot mode's enable switch on GPIO1 (was GPIO9).
 // What follows is v1.6's own header, unchanged:
 //
 // node-test v1.6 -- hoverboard-node, task 56 (v1.5: task 54; v1.4b: task 53; v1.4: task 52; v1.3/v1.3b: task 51; v1.2: task 50; v1.1: task 49; v1.0: task 47; v0: task 42, tag node-test-v0)
@@ -27,7 +49,8 @@
 // v1.4b (task 53): the default cap and the most a restart restores are per board: S3 13 % (its speed signal is 0-5 V
 //                 through U1, so 13 % = 0.66 V = the classic board's 20 % of 3.3 V), classic 20 % as before.
 //   BRAKE         -                              GPIO8 (v1.5): driven, LOW = off at boot; HIGH = brake (U1 ch 3)
-//   CAN TX / RX   -                              GPIO9 / GPIO10, unused in v1
+//   CAN TX / RX   -                              GPIO9 / GPIO10: reserved for CAN (JCAN header), no CAN firmware.
+//                 v2's pot mode reads its enable switch on GPIO9 (v2_input.ino), so the two cannot both be used.
 // Encoder: beam clear = HIGH, 82 slots, 328 counts/turn.
 // Speed output modes (switch only at duty 0):
 //   dac  (classic only, its boot default) steady 0..3.3 V from DAC1, for the controller's "0-5V" screw
@@ -45,7 +68,8 @@
 //   - output 0 at boot;
 //   - cap, default 20 %, changed only by "cap <n>";
 //   - ramp: the duty rises at most 10 % per second (falls at once);
-//   - watchdog: no command line for 1 s -> duty 0 at once ("# stop (watchdog)");
+//   - watchdog: no command line for 1 s -> duty 0 at once ("# stop (watchdog)"). v2: serial mode only, not while the
+//     setup page drives; v2.8: only k and the motion commands feed it (status polls, cfg, id and the rest do not);
 //   - "x" or a bare Enter -> duty 0 at once.
 //
 // Serial 115200, one command per line:
@@ -89,6 +113,8 @@
 //                   everything (as x). While the brake is on: duty forced to 0, p / rev / stopcmp / brakerev / v /
 //                   pos / wig refused (no loop runs, so no integrator winds up). Release (brake off, or the end of
 //                   brake <ms>) leaves duty 0 and target 0: nothing resumes until a new command.
+//   bpt <per> <d> [ms] TEST ONLY (Task 91): with a USB v loop running: duty 0, then BRAKE pulses d % of per ms,
+//                   until still or ms; BP lines (ms, speed, pos) every 10 ms
 //   brakep <0..5>   TEST ONLY: with the brake ON, ask for up to 5 % open loop anyway (does the brake override the
 //                   speed input?). x, the watchdog or any brake command ends it.
 //   stopcmp <duty>  from rest, forward or as DIR is: ramp to <duty>, hold until steady (1..5 s), duty 0 and
@@ -111,12 +137,14 @@
 //   kp ki kv d0 kpp vmax pdz slew cpr <x>   settings (status line shows them; cpr only with the loop off).
 //   Speed estimate: counts between edge timestamps (>= 8 counts and >= 10 ms, or >= 2 counts and >= 100 ms, at
 //   most 300 ms back), see loopStep(). L line every 20 ms: ms mode tg(c/s) v(c/s) w(window ms) p pe u(signed %)
-//   I(%) DIR fl (Z dead zone, S at cap, L unlatch pulse, D DIR flip held, B small reverse u held at 0, v1.2b).
+//   I(%) DIR fl (Z dead zone, S at cap, L unlatch pulse, D DIR flip held, B small reverse u held at 0, v1.2b;
+//   v2.12: C over the runaway limit but coasting or braked down, not a fault).
 //   Loop safety: output never above the cap; slew limit (slew %/s); integrator clamped and not integrating into
 //   saturation, reset on start, stop and fault; x / Enter / 1 s watchdog / any other command end the loop;
 //   faults (duty 0, loop off, "# LOOP FAULT: why"): count lost (software vs PCNT > 8), quadrature burst (>= 3
-//   skips in 100 ms), runaway (|speed| > 3 x target, at least 0.15 turns/s, 15 ms; for 1.5 s after a v change
-//   the old target or speed counts too), wrong direction (v mode, 300 ms, not in the first 0.5 s after a v
+//   skips in 100 ms), runaway (|speed| > 3 x target, at least 0.15 turns/s, on at least 4 counts, 15 ms; for 1.5 s
+//   after a v change the old target or speed counts too; v2.12: only while driven its way, gaining, or holding its
+//   speed with no drive its way, src/loopguard.h), wrong direction (v mode, 300 ms, not in the first 0.5 s after a v
 //   change), stalled at cap (2 s). RioRand stall latch: >= 3.5 % for 400 ms with no count -> 60 ms at 0.
 //   DIR flips at most every 20 ms. ftest q / ftest c inject a quadrature burst / a count jump (tests only).
 //
@@ -147,6 +175,10 @@ struct Settings {
 #include "src/simwheel.h"
 #include "src/drivectl.h"
 #include "src/lpprof.h"     // Task 60: loop() profile, off unless `lpdiag on`
+#include "src/nodeiface.h"   // Task 82: watchdog feed rule, fault and stop codes, the id line
+#include "src/motormeas.h"   // Task 89: measure this motor
+#include "src/speedest.h"    // Task 91: the speed estimate
+#include "src/loopguard.h"   // Task 91: the runaway rule
 #include <LittleFS.h>      // v2: the settings file (included here: the tabs' prototypes need the types)
 #include <cJSON.h>         // v2: cJSON 1.7.18 from the ESP32 core's IDF
 
@@ -477,8 +509,8 @@ static const int PIN_DIR = 7;      // v1.4: driven, high = forward, low = revers
 #define NODE_DIR_DRIVEN 1
 static const float CAP_DEFAULT = 13.0f;   // v1.4b: 0-5 V speed signal through U1: 13 % = 0.66 V
 static const int PIN_BRAKE = 8;    // v1.5: driven, low = off (U1 ch 3 to the RioRand's BRAKE)
-static const int PIN_CAN_TX = 9;   // unused in v1
-static const int PIN_CAN_RX = 10;  // unused in v1
+static const int PIN_CAN_TX = 9;   // reserved for CAN, no firmware (v2.11: pot mode's enable switch moved to GPIO1)
+static const int PIN_CAN_RX = 10;  // reserved for CAN, no firmware
 #else
 #define NODE_CHIP "esp32"
 #define NODE_HAS_DAC 1
@@ -491,8 +523,10 @@ static const int PIN_CAN_TX = -1;
 static const int PIN_CAN_RX = -1;
 #endif
 
-#define FW_V2_BUILD "v2.3-t61"   // v2 build: stage it was made for
+#define FW_V2_BUILD "v2.12b-t91"  // v2 build: stage it was made for
 static const uint32_t PWM_HZ = 20000;
+static const int USB_TX_TIMEOUT_MS = 5;  // v2.10b: was 0 (since v2.0), which let one write wait for ever
+static const int USB_TX_RING = 8192;      // v2.9: USB serial TX ring, bytes (set before Serial.begin); 1 s of output is ~4 KB at most
 #ifdef NODE_TEST_LEDC_FAIL
 // TEST BUILD ONLY (Task 47 test d): asks for something LEDC cannot do, to show the refusal.
 static const char *VERSION = "node-fw-v2 " FW_V2_BUILD " TEST-BUILD ledc-fail";
@@ -577,7 +611,8 @@ static int inMode = 0;                // v2: 0 serial (v1.6), 1 pot, 2 ibus
 // Task 59 Stage 3: bench drive from the setup page (serial mode, setup mode on; v2_input.ino). WD_PAGE: armed, the
 // page's slider drives; WD_ZERO: disarmed gently (heartbeat lost, ARM off): ramp to zero, then the brake per
 // brake_mode; WD_STOPPED: STOP, a fault or the end of setup mode: duty 0 at once, brake per brake_mode; WD_BRAKE: the
-// page's BRAKE: duty 0 and the brake on until the wheel is still. WD_OFF: the page drive has nothing in hand.
+// page's BRAKE pressed with no page holding the drive: duty 0 and the brake on until the wheel is still (Task 74: the
+// armed page's BRAKE is held in WD_PAGE and does not disarm). WD_OFF: the page drive has nothing in hand.
 enum { WD_OFF, WD_PAGE, WD_ZERO, WD_STOPPED, WD_BRAKE };
 static int wdMode = WD_OFF;
 static bool wdArmed = false;          // only in WD_PAGE
@@ -586,7 +621,19 @@ static bool pwmOk = false;            // ledcAttach succeeded
 static bool pinFault = false;         // v1.1: speed pin seen high at duty 0: PWM detached, p refused until reset
 static bool clkOk = false;            // ledcSetClockSource succeeded
 static float cap = CAP_DEFAULT, target = 0.0f, duty = 0.0f, dutyOut = -1.0f;
-static uint32_t lastCmdMs = 0;
+static float capHeldFrom = -1;       // Task 90: the saved cap while a boot holds the one in force lower (-1: none)
+static CmdWatchdog cmdWd;             // v2.8: fed by k and the motion commands only (src/nodeiface.h)
+static StopLog stops;                // v2.8: the reason for the last stop and a stop counter since boot
+static bool v2DriveHolds();           // v2.8 (v2_input.ino): a pot, radio or page drive is armed
+static void v2DisarmCheck();          // v2.8 (v2_input.ino): notes the drive's reason when it disarms
+static void v2IdCmd();                // v2.8 (v2_wifi.ino): the id line
+static float vLimit();                // v2.11 (v2_cfg.ino): the fastest v, vmax or speed setting allowed (3, 30 unlocked)
+static bool unlockOn();               // v2.11 (v2_cfg.ino): the speed unlock
+static bool mmOn = false;             // v2.11 (v2_meas.ino): motor measure running
+static int mmBy = 0;                  //   started from 1 = USB, 2 = the page
+static void mmEnd(const char *why);   //   any stop ends it (stopNow)
+static void mmLoop(uint32_t now);     //   its step, from loop()
+static void hoFeed(uint32_t now);     // v2.11 (v2_input.ino): the handover's watchdog, fed as cmdWd
 static bool dirRev = false;           // v1.1: false = forward (pin input), true = reverse (pin output low)
 enum RevPhase { REV_OFF, REV_RAMP, REV_HOLD, REV_AFTER };
 static RevPhase revPhase = REV_OFF;   // v1.1: rev test state
@@ -693,7 +740,11 @@ static void setMode(bool dac) {
 }
 #endif
 
+static void bptEnd(const char *why);      // Task 91 (below the speed loop)
 static void stopNow(const char *why) {
+  bptEnd(why);                              // Task 91
+  stops.note(stopCodeFor(why));             // v2.8: the first reason in a drive episode is the one reported
+  mmEnd(why);                               // v2.11: motor measure ends with any stop
   bool was = target > 0 || duty > 0 || loopMode != LOOP_OFF;
   if (loopMode != LOOP_OFF) loopEnd(why, false);   // v1.2: x, Enter, watchdog leave loop mode
   target = 0; duty = 0; writeSpeed(0.0f);
@@ -707,6 +758,14 @@ static void stopNow(const char *why) {
   }
   inputOnStop(why);                         // v2: pot / ibus modes stop and need neutral again
 }
+
+// v2.8 (Task 82): the latched fault code and the stop log (src/nodeiface.h)
+static char faultWhy[64] = "";   // v1.3b: a loop fault stays latched until "clear" (no loop start meanwhile); here since v2.8
+static int nodeFault() { return nodeFaultCode(pinFault || (!modeDac && !pwmOk), faultWhy); }
+static bool nodeDriving() {
+  return target > 0 || duty > 0 || loopMode != LOOP_OFF || revPhase != REV_OFF || btPhase != BT_OFF || v2DriveHolds() || mmOn;
+}
+static void stopsUpdate() { v2DisarmCheck(); stops.update(nodeDriving()); }
 
 // ---------------------------------------------------------------- BRAKE (v1.5, task 54)
 // Same care as the speed pin: input first, latch LOW, then the output on. Never high at boot.
@@ -723,9 +782,57 @@ static void brakeInit() {
   gpio_set_direction((gpio_num_t)PIN_BRAKE, GPIO_MODE_INPUT_OUTPUT);
   brakeOn = false;
 }
+// Task 91: BRAKE pulses (the bpt test). LEDC on the BRAKE pin at 1000 / period Hz, 14 bits (5..1000 Hz fit the
+// LEDC divider), duty = the pulse share; 0 = LEDC detached and the pin a plain GPIO held LOW again, as brakeInit
+// leaves it. brakeSet always ends any pulsing first, so a full brake is never mixed with pulses.
+static bool baPwm = false, baFail = false, baFull = false;   // baFull: v2.12a, 100 % as a plain GPIO high
+static uint32_t baHz = 0;
+static float baPctNow = 0;
+static void brakePinGpioLow() {
+  gpio_config_t c = {};
+  c.pin_bit_mask = 1ULL << PIN_BRAKE;
+  c.mode = GPIO_MODE_INPUT;
+  c.intr_type = GPIO_INTR_DISABLE;
+  gpio_config(&c);
+  gpio_set_level((gpio_num_t)PIN_BRAKE, 0);
+  gpio_set_direction((gpio_num_t)PIN_BRAKE, GPIO_MODE_INPUT_OUTPUT);
+}
+static void baApply(float pct, float periodMs) {
+  if (PIN_BRAKE < 0) return;
+  if (!(pct > 0) || brakeOn) {
+    if (baPwm) { ledcDetach(PIN_BRAKE); baPwm = false; baHz = 0; if (!brakeOn) brakePinGpioLow(); }
+    if (baFull) { baFull = false; if (!brakeOn) brakePinGpioLow(); }
+    baPctNow = 0; return;
+  }
+  // v2.12a: 100 % is the pin held high as a GPIO. The S3's LEDC is 14 bits at most, and at that width the core's
+  // "fully on" value (16384) does not fit: Task 91's bpt at 100 % never braked.
+  if (pct >= 100) {
+    if (baPwm) { ledcDetach(PIN_BRAKE); baPwm = false; baHz = 0; }
+    if (!baFull) { brakePinGpioLow(); gpio_set_level((gpio_num_t)PIN_BRAKE, 1); baFull = true; }
+    baPctNow = 100; return;
+  }
+  if (baFull) { baFull = false; brakePinGpioLow(); }
+  uint32_t hz = (uint32_t)(1000.0f / (periodMs > 1 ? periodMs : 1) + 0.5f);
+  if (hz < 5) hz = 5;
+  if (hz > 1000) hz = 1000;
+  if (!baPwm || hz != baHz) {
+    if (baPwm) ledcDetach(PIN_BRAKE);
+    if (!ledcAttach(PIN_BRAKE, hz, 14)) {
+      baPwm = false; baHz = 0; brakePinGpioLow();
+      if (!baFail) Serial.println("# bpt: ledcAttach on the BRAKE pin FAILED: no pulses (the full brake is unaffected)");
+      baFail = true; baPctNow = 0; return;
+    }
+    baPwm = true; baHz = hz;
+  }
+  uint32_t d = (uint32_t)(pct / 100.0f * 16383.0f + 0.5f);
+  if (d > 16383) d = 16383;                    // the core turns 16383 into fully on
+  ledcWrite(PIN_BRAKE, d);
+  baPctNow = pct;
+}
 // On: duty 0 first, then the brake. Off: the brake, then duty and target stay 0 (nothing resumes).
 static void brakeSet(bool on, const char *why) {
   if (PIN_BRAKE < 0) return;
+  if (baPwm || baFull) { baApply(0, 0); }      // Task 91: pulses end first
   if (on) { target = 0; duty = 0; writeSpeed(0.0f); }
   gpio_set_level((gpio_num_t)PIN_BRAKE, on ? 1 : 0);
   brakeOn = on; brakeOffAtMs = 0;
@@ -738,18 +845,58 @@ static void brakeSet(bool on, const char *why) {
   }
 }
 
+// v2.9 (Task 84): status lines go to USB whole or not at all (src/nodeiface.h, WholeLines). The line must end in "\n".
+// v2.10 (Task 86): no purge; counters for `usbstat`.
+struct UsbTxPort : TxPort {
+  uint32_t putMaxUs = 0;                                // the longest single write(), us (the TX timeout bounds it)
+  int room() override { return Serial.availableForWrite(); }
+  size_t put(const uint8_t *b, size_t n) override {
+    uint32_t t0 = micros(); size_t k = Serial.write(b, n); uint32_t d = micros() - t0;
+    if (d > putMaxUs) putMaxUs = d;
+    return k;
+  }
+};
+static UsbTxPort usbPort;
+static WholeLines usbLines;
+static uint32_t usbUnplugSeen = 0, usbUnplugEps = 0;     // looks at which the core said "not plugged"; episodes of them
+static bool usbWasPlugged = true;
+static uint32_t lpDroppedTotal = 0;                     // L lines dropped since boot (lpDropped is per loop)
+static bool usbWhole(const char *b, size_t n) { return usbLines.send(usbPort, b, n, millis()); }
+static void usbWatch() {                                 // from loop() every 50 ms: drain and stall counts, plug state
+  usbLines.watch(usbPort, millis());
+  bool pl = HWCDC::isPlugged();                          // IDF's SOF-timer check, no side effects
+  if (!pl) { usbUnplugSeen++; if (usbWasPlugged) usbUnplugEps++; }
+  usbWasPlugged = pl;
+}
+static void usbStatCmd() {                               // v2.10: every mode, no side effects
+  char line[300];
+  int k = snprintf(line, sizeof line, "# usbstat sent=%lu dropped=%lu forced=%lu short=%lu stalls=%lu stallmax=%lu ms"
+                   " room=%d min=%d max=%d ring=%d timeout=%d ms putmax=%lu us unplug=%lu/%lu ldrop=%lu\n",
+                   (unsigned long)usbLines.sent, (unsigned long)usbLines.dropped, (unsigned long)usbLines.forced,
+                   (unsigned long)usbLines.shortPuts, (unsigned long)usbLines.stalls, (unsigned long)usbLines.stallMaxMs,
+                   Serial.availableForWrite(), usbLines.roomMin, usbLines.roomMax, USB_TX_RING, USB_TX_TIMEOUT_MS,
+                   (unsigned long)usbPort.putMaxUs, (unsigned long)usbUnplugEps, (unsigned long)usbUnplugSeen,
+                   (unsigned long)lpDroppedTotal);
+  if (k > 0 && k < (int)sizeof line) usbWhole(line, k);
+}
+
 static const char *inWord() { return inMode == 1 ? "pot" : inMode == 2 ? "ibus" : "serial"; }   // v2
 static const char *wifiWord();   // v2 (v2_wifi.ino)
+static int v2DriveTail(char *out, size_t n);   // v2.9 (v2_input.ino): the R line's drive and radio tail
 static void printStatus() {
-  Serial.printf("# status mode=%s duty=%.1f tgt=%.1f cap=%.1f max=%.1f pos=%d dir=%c out=%s rst=%s boot=%lu"
+  char line[640];                           // v2.9: built first, then sent whole (about 340 bytes)
+  int k = snprintf(line, sizeof line - 1, "# status mode=%s duty=%.1f tgt=%.1f cap=%.1f max=%.1f pos=%d dir=%c out=%s rst=%s boot=%lu"
                 " | loop=%s cpr=%.0f kp=%.2f ki=%.2f kv=%.2f d0=%.2f kpp=%.2f vmax=%.2f pdz=%d slew=%.0f"
                 " ilim=%.2f kb=%.1f kbe=%.3f lgp=%.2f lgd=%.0f lgw=%.0f | set=%s | brake=%s | sg=%.1f/%.2f/%.0f"
-                " | in=%s sim=%d wifi=%s\n",
+                " | in=%s sim=%d wifi=%s | flt=%d stop=%d stops=%lu unlock=%d\n",
                 modeDac ? "dac" : "pwm", duty, target, cap, maxDuty(), pcntPos(), dirRev ? 'R' : 'F', outWord(),
                 resetReason(rr), (unsigned long)bootCount,
                 loopWord(), cpr, gKp, gKi, gKv, gD0, gKpp, gVmax, gPdz, gSlew,
                 gIlim, gKb, gKbe, gLgp, gLgd, gLgw, setSource, PIN_BRAKE < 0 ? "none" : (brakeOn ? "ON" : "off"),
-                gSgp, gSgv, gSgd, inWord(), simOn ? 1 : 0, wifiWord());
+                gSgp, gSgv, gSgd, inWord(), simOn ? 1 : 0, wifiWord(), nodeFault(), stops.last, (unsigned long)stops.count,
+                unlockOn() ? 1 : 0);
+  if (k < 0 || k >= (int)sizeof line - 1) return;   // never a cut line (it is about 340 bytes)
+  usbWhole(line, k);
 }
 
 // ---------------------------------------------------------------- test-only commands (v1)
@@ -1161,15 +1308,10 @@ static void btStep() {
 // ---------------------------------------------------------------- closed loop (v1.2, task 50)
 // Sign convention: + = counts up = DIR R (clockwise from the fancy face); - = DIR F. Speeds inside: counts/s.
 //
-// Speed estimate (edge-timed): every 5 ms the software count and the time of its last edge are read; when the
-// count has changed, (count, edge time) goes into a 64-entry history. Speed = counts / time between the newest
-// entry and the newest older entry that spans >= 8 counts and >= 10 ms, or >= 2 counts and >= 100 ms, at most
-// 300 ms back. So the time is measured edge to edge (us), not by counting in a fixed window. While no new edge
-// comes for longer than one count's time, the speed is bounded by 1 count / time since the last edge, and it is 0
-// after 400 ms with no edge. Delay: about half the window (12 ms at 1 turn/s, ~45 ms at 0.3, ~70 ms at 0.07).
-struct Snap { int32_t p; uint32_t t; };
-static Snap snaps[64];
-static int snapN = 0, snapHead = 0;
+// Speed estimate (edge-timed): src/speedest.h (Task 91: moved there; the clock is read after the edge time, and the
+// 1-count bound waits for a gap well past the usual interval).
+static SpeedEst est;
+static LoopGuard guard;                        // Task 91: the runaway rule (src/loopguard.h)
 static float lpVm = 0, lpWin = 0;              // measured speed (counts/s), window used (ms)
 // Task 59: vstat, the speed error against the loop's target at each control tick while a speed loop runs, and the
 // longest gap between control ticks meanwhile (vstat start | vstat)
@@ -1177,41 +1319,6 @@ static bool vsOn = false;
 static uint32_t vsN = 0, vsT0 = 0, vsLastUs = 0, vsGapMax = 0;
 static double vsSum = 0, vsSq = 0;
 static float vsMax = 0, vsTgt = 0;
-
-static void estPush(int32_t p, uint32_t t) {
-  snaps[snapHead].p = p; snaps[snapHead].t = t;
-  snapHead = (snapHead + 1) & 63;
-  if (snapN < 64) snapN++;
-}
-static float estSpeed(uint32_t nowUs, float &winMs) {
-  winMs = 0;
-  if (snapN < 2) return 0;
-  const Snap &n0 = snaps[(snapHead - 1) & 63];
-  if (nowUs - n0.t > 400000UL) return 0;
-  int use = -1;
-  for (int k = 1; k < snapN; k++) {
-    const Snap &s = snaps[(snapHead - 1 - k) & 63];
-    uint32_t span = n0.t - s.t;
-    if (span > 300000UL) break;
-    use = k;
-    int dp = abs((int)(n0.p - s.p));
-    if ((span >= 10000UL && dp >= 8) || (span >= 100000UL && dp >= 2)) break;
-  }
-  if (use < 0) return 0;
-  const Snap &s = snaps[(snapHead - 1 - use) & 63];
-  uint32_t span = n0.t - s.t;
-  int dp = (int)(n0.p - s.p);
-  if (span == 0 || dp == 0) return 0;
-  float v = dp * 1e6f / (float)span;
-  winMs = span / 1000.0f;
-  uint32_t age = nowUs - n0.t;
-  float perCount = (float)span / (float)abs(dp);
-  if ((float)age > perCount) {                 // slower than the last interval: bound by 1 count / age
-    float b = 1e6f / (float)age;
-    if (fabsf(v) > b) v = v > 0 ? b : -b;
-  }
-  return v;
-}
 
 static const uint32_t CTRL_US = 5000;           // 200 Hz
 static const uint32_t LOG_EVERY = 4;            // L line every 4 ticks = 20 ms = 50 lines/s
@@ -1225,24 +1332,49 @@ static int32_t lpSw0 = 0; static int lpPos0 = 0; static uint32_t lpSkip0 = 0;
 static uint32_t lpSkRef = 0, lpSkRefMs = 0, lpStartMs = 0, lastFlipMs = 0;
 static uint32_t lpFlips = 0, lpUnlatch = 0, lpDropped = 0, lpTick = 0;
 static uint32_t hiSinceMs = 0, unlatchUntil = 0, capStallMs = 0, wrongMs = 0;
-static int runTicks = 0;
 static float lpVprevAbs = 0; static uint32_t lpVchgMs = 0;   // v: |old target or speed| for 1.5 s after a change
 static char lpFl[12];
 
+// Task 91 TEST: bpt <period_ms> <duty %> [max ms]: with a USB v loop running, duty 0, then after 10 ms BRAKE pulses
+// (duty % of each period) until the wheel is still for 100 ms or max ms (default 3000), or any command; a BP line
+// (ms, speed counts/s, position) every 10 ms. Duty 0 = the coast-down to compare with. For finding the pulse periods
+// the RioRand follows (Part 2). No pulses ever outlast it.
+static uint8_t bptPh = 0;
+static uint32_t bptT0 = 0, bptMax = 3000, bptPr = 0, bptStill = 0;
+static float bptPct = 0, bptPer = 20, bptV0 = 0;
+static int bptP0 = 0;
+static void bptEnd(const char *why) {
+  if (!bptPh) return;
+  baApply(0, 0); bptPh = 0;
+  Serial.printf("# bpt end (%s) after %lu ms: from %.0f to %.0f counts/s, %d counts since the cut; brake pulses off | t=%lu ms\n", why,
+                (unsigned long)(millis() - bptT0), bptV0, lpVm, pcntPos() - bptP0, (unsigned long)millis());
+}
+static void bptStep(uint32_t now) {
+  if (!bptPh) return;
+  if (bptPh == 1 && now - bptT0 >= 10) {
+    bptPh = 2; baApply(bptPct, bptPer);
+    Serial.printf("# bpt: brake pulses %s (%.0f %% of %.0f ms) | t=%lu ms\n", bptPct > 0 ? "on" : "none (coast)", bptPct, bptPer, (unsigned long)now);
+  }
+  if (now - bptPr >= 10) { bptPr = now; Serial.printf("BP %lu %.1f %d\n", (unsigned long)now, lpVm, pcntPos()); }
+  if (fabsf(lpVm) < 0.05f * cpr) { if (!bptStill) bptStill = now ? now : 1; else if (now - bptStill >= 100) { bptEnd("wheel still"); return; } }
+  else bptStill = 0;
+  if (now - bptT0 >= bptMax) bptEnd("time");
+}
 static void loopEnd(const char *why, bool fault) {
   LoopMode was = loopMode;
   loopMode = LOOP_OFF;
   lpI = 0; lpOut = 0; lpOutW = 0; lpVt = 0; lpVcmd = 0;
   target = 0; duty = 0; writeSpeed(0.0f);
+  baApply(0, 0);                                 // Task 91: no BRAKE pulses without the loop (bpt)
   int32_t sw; uint32_t sk;
   portENTER_CRITICAL(&mux); sw = swPos; sk = skipTot; portEXIT_CRITICAL(&mux);
   long lost = (long)((sw - lpSw0) - (pcntPos() - lpPos0));
   if (fault) Serial.printf("# LOOP FAULT: %s: duty 0, loop off\n", why);
-  else if (was != LOOP_OFF) Serial.printf("# loop off (%s) flips=%lu unlatch=%lu dropped=%lu lost=%ld skip=%lu pos=%d\n", why,
+  else if (was != LOOP_OFF) Serial.printf("# loop off (%s) flips=%lu unlatch=%lu dropped=%lu lost=%ld skip=%lu pos=%d%s\n", why,
                                           (unsigned long)lpFlips, (unsigned long)lpUnlatch, (unsigned long)lpDropped,
-                                          lost, (unsigned long)(sk - lpSkip0), pcntPos());
+                                          lost, (unsigned long)(sk - lpSkip0), pcntPos(), "");
 }
-static char faultWhy[64] = "";   // v1.3b: a loop fault stays latched until "clear" (no loop start meanwhile)
+// (faultWhy: defined above nodeFault, v2.8)
 // v1.6 (task 56): duty above sgp % with the wheel under sgv turns/s for sgd ms -> stop as x, say why.
 static void stallGuard(uint32_t nowMs) {
   static uint32_t since = 0;
@@ -1258,6 +1390,7 @@ static void stallGuard(uint32_t nowMs) {
 }
 
 static void loopFault(const char *why) {
+  stops.note(STOP_LOOP_FAULT);              // v2.8
   strncpy(faultWhy, why, sizeof faultWhy - 1); faultWhy[sizeof faultWhy - 1] = 0;
   Serial.printf("# loop flips=%lu unlatch=%lu dropped=%lu\n", (unsigned long)lpFlips, (unsigned long)lpUnlatch,
                 (unsigned long)lpDropped);
@@ -1277,7 +1410,7 @@ static void loopBegin(int mode) {   // int, not LoopMode: the Arduino prototype 
   LoopMode m = (LoopMode)mode;
   lpI = 0; lpOut = 0; lpOutW = 0;
   lpFlips = 0; lpUnlatch = 0; lpDropped = 0; lpTick = 0;
-  hiSinceMs = 0; unlatchUntil = 0; capStallMs = 0; wrongMs = 0; runTicks = 0;
+  hiSinceMs = 0; unlatchUntil = 0; capStallMs = 0; wrongMs = 0;
   portENTER_CRITICAL(&mux); lpSw0 = swPos; lpSkRef = skipTot; lpSkip0 = skipTot; portEXIT_CRITICAL(&mux);
   lpPos0 = pcntPos();
   lpStartMs = millis(); lpSkRefMs = lpStartMs; lastFlipMs = 0;
@@ -1295,10 +1428,11 @@ static void loopStep() {
   next = nowUs + CTRL_US;
   int32_t sw; uint32_t te, sk;
   portENTER_CRITICAL(&mux); sw = swPos; te = lastEdgeUs; sk = skipTot; portEXIT_CRITICAL(&mux);
-  bool moved = snapN == 0 || sw != snaps[(snapHead - 1) & 63].p;
-  if (moved) estPush(sw, te);
-  lpVm = estSpeed(nowUs, lpWin);              // runs always, so it is warm when a loop starts
-  if (loopMode == LOOP_OFF) return;
+  uint32_t estUs = (uint32_t)esp_timer_get_time();   // Task 91: the clock AFTER the edge time (was nowUs, read before)
+  bool moved = est.moved(sw);
+  if (moved) est.push(sw, te);
+  lpVm = est.est(estUs, lpWin);               // runs always, so it is warm when a loop starts
+  if (loopMode == LOOP_OFF) { guard.idle(lpVm); return; }
   if (vsOn && loopMode == LOOP_V) {           // Task 59: vstat
     float e = (lpVm - lpVcmd) / cpr;
     vsN++; vsSum += e; vsSq += (double)e * e;
@@ -1419,9 +1553,16 @@ static void loopStep() {
   if (loopMode == LOOP_V && nowMs - lpVchgMs < 1500 && lpVprevAbs > vref) vref = lpVprevAbs;   // a step down
   float vlim = loopMode == LOOP_V ? 3.0f * vref : 3.0f * gVmax * cpr;
   if (vlim < 0.15f * cpr) vlim = 0.15f * cpr;
-  if (fabsf(lpVm) > vlim) runTicks++; else runTicks = 0;
-  if (runTicks >= 3) {
-    char b[96]; snprintf(b, sizeof b, "runaway (speed %.0f counts/s, limit %.0f)", lpVm, vlim); loopFault(b); return;
+  // Task 91: src/loopguard.h. Over the limit is a fault only if the node drives the wheel its way (A), it gains speed
+  // not driven its way (B), or it holds its speed with no drive its way (C); coasting or braked down is not.
+  // v2.12a: B and C wait until the loop has not driven the wheel's way for 300 ms (the RioRand answers late).
+  char rr = guard.step(lpVm, est.counts, vlim, lpOutW);
+  if (guard.excused) { *f++ = 'C'; }
+  if (rr) {
+    char b[120];
+    snprintf(b, sizeof b, "runaway (speed %.0f counts/s, limit %.0f; %s)", lpVm, vlim,
+             rr == 'A' ? "driven its way" : (rr == 'B' ? "gaining, not driven its way: encoder sign or controller?" : "held with no drive its way: controller?"));
+    loopFault(b); return;
   }
   if (loopMode == LOOP_V && lpVcmd != 0 && nowMs - lpVchgMs >= 500) {   // 0.5 s grace after a change
     float sgn = lpVcmd > 0 ? 1.0f : -1.0f;
@@ -1440,7 +1581,7 @@ static void loopStep() {
       Serial.printf("L %lu %s tg=%.1f v=%.1f w=%.0f p=%d pe=%.1f u=%+.2f I=%+.2f %c fl=%s\n",
                     (unsigned long)nowMs, loopWord(), lpVt, lpVm, lpWin, pos, lpPerr, lpOutW, lpI,
                     dirRev ? 'R' : 'F', lpFl[0] ? lpFl : "-");
-    } else lpDropped++;
+    } else { lpDropped++; lpDroppedTotal++; }
   }
 }
 
@@ -1455,7 +1596,7 @@ static uint32_t setSaves = 0;
 static void setDefaults() {   // v2: the built-in defaults are set C (cfgschema.h), cap as v1.6
   NodeCfg d; cfgDefaults(d);
   cpr = d.cpr; gKp = d.kp; gKi = d.ki; gKv = d.kv; gD0 = d.d0; gKpp = d.kpp; gVmax = d.vmax; gSlew = d.slew;
-  gPdz = d.pdz; gIlim = d.ilim; gKb = d.kb; gKbe = d.kbe; gLgp = d.lgp; gLgd = d.lgd; gLgw = d.lgw; cap = CAP_DEFAULT;
+  gPdz = d.pdz; gIlim = d.ilim; gKb = d.kb; gKbe = d.kbe; gLgp = d.lgp; gLgd = d.lgd; gLgw = d.lgw; cap = CAP_DEFAULT; capHeldFrom = -1;
 }
 static void setToBlob(Settings &b) {
   memset(&b, 0, sizeof b);
@@ -1523,7 +1664,7 @@ static bool loopCmd(const char *s, const char *w) {   // "w <args>"
 static bool handleLoopCmd(char *s) {   // true if s was a v1.2 loop / gain command
   float x = 0;
   if (loopCmd(s, "v")) {
-    if (sscanf(s + 2, "%f", &x) != 1 || fabsf(x) > 3.0f) { Serial.println("# v: usage v <turns/s, signed, |v| <= 3>"); return true; }
+    if (sscanf(s + 2, "%f", &x) != 1 || fabsf(x) > vLimit()) { Serial.printf("# v: usage v <turns/s, signed, |v| <= %g>\n", vLimit()); return true; }
     if (loopMode == LOOP_POS || loopMode == LOOP_WIG) { Serial.println("# v refused: in pos/wig mode, x first"); return true; }
     if (loopMode == LOOP_OFF) { if (!loopCanStart()) return true; loopBegin(LOOP_V); }
     lpVprevAbs = fabsf(lpVcmd) > fabsf(lpVm) ? fabsf(lpVcmd) : fabsf(lpVm);
@@ -1562,7 +1703,7 @@ static bool handleLoopCmd(char *s) {   // true if s was a v1.2 loop / gain comma
   }
   struct G { const char *w; float *p; float lo, hi; };
   G g[] = { {"kpp", &gKpp, 0, 100}, {"kp", &gKp, 0, 200}, {"ki", &gKi, 0, 2000}, {"kv", &gKv, 0, 100},
-            {"d0", &gD0, 0, 10}, {"vmax", &gVmax, 0, 3}, {"slew", &gSlew, 10, 10000},
+            {"d0", &gD0, 0, 10}, {"vmax", &gVmax, 0, vLimit()}, {"slew", &gSlew, 10, 10000},
             {"ilim", &gIlim, 0, 40}, {"kbe", &gKbe, 0, 1}, {"kb", &gKb, 0, 200},       // v1.3; kbe before kb
             {"lgp", &gLgp, 1, 20}, {"lgd", &gLgd, 0, 20000}, {"lgw", &gLgw, 10, 500},
             {"sgp", &gSgp, 1, 100}, {"sgv", &gSgv, 0, 3}, {"sgd", &gSgd, 0, 20000} };   // v1.6 stall guard
@@ -1604,12 +1745,32 @@ static void handleLine(char *s) {
   char *end = s + strlen(s);
   while (end > s && end[-1] == ' ') *--end = 0;
   uint32_t now = millis();
-  if (*s == 0 || !strcmp(s, "x") || !strcmp(s, "X")) { lastCmdMs = now; stopNow("x"); return; }
-  lastCmdMs = now;
+  if (*s == 0 || !strcmp(s, "x") || !strcmp(s, "X")) { stopNow("x"); return; }
+  if (lineFeedsWatchdog(s)) { cmdWd.feed(now); hoFeed(now); }   // v2.8: k and the motion commands only; v2.11: the handover too
   if (!strcmp(s, "k")) return;
+  if (!strcmp(s, "id")) { v2IdCmd(); return; }   // v2.8: every mode, no side effects, never stops the wheel
+  if (!strcmp(s, "usbstat")) { usbStatCmd(); return; }   // v2.10: USB line counters, every mode, no side effects
+  // v2.11: while motor measure runs only s, r and motor result are taken; anything else stops it (as rev)
+  if (mmOn && strcmp(s, "s") && strcmp(s, "r") && strcmp(s, "motor result")) { stopNow("motor measure stopped by a command"); return; }
   if (v2WifiRefuse(s)) return;             // v2: motion refused in setup mode / during enctest
   if (v2Command(s)) return;                // v2
   if (v2Refuse(s)) return;                 // v2
+  if (bptPh && strcmp(s, "s") && strcmp(s, "r")) { stopNow("bpt stopped by a command"); return; }   // Task 91
+  if (!strncmp(s, "bpt ", 4)) {                                  // Task 91 TEST: brake pulse test
+    float per = 0, pc = -1; int mx = 3000;
+    int got = sscanf(s + 4, "%f %f %d", &per, &pc, &mx);
+    if (got < 2 || per < 1 || per > 200 || pc < 0 || pc > 100 || mx < 100 || mx > 10000) {
+      Serial.println("# bpt: usage bpt <period ms 1..200> <duty % 0..100> [max ms 100..10000]"); return;
+    }
+    if (PIN_BRAKE < 0) { Serial.println("# bpt refused: no BRAKE pin on this board"); return; }
+    if (inMode != 0 || loopMode != LOOP_V || brakeOn) { Serial.println("# bpt refused: only with a USB v loop running (serial mode), brake off"); return; }
+    bptV0 = lpVm; bptP0 = pcntPos(); bptPct = pc; bptPer = per; bptMax = (uint32_t)mx;
+    loopEnd("bpt: duty 0, then brake pulses", false);
+    bptT0 = millis(); bptPr = 0; bptStill = 0; bptPh = 1;
+    Serial.printf("# bpt: duty 0 at %.0f counts/s; brake pulses %.0f %% of %.0f ms from 10 ms on, until still or %d ms (x ends it) | t=%lu ms\n",
+                  bptV0, pc, per, mx, (unsigned long)bptT0);
+    return;
+  }
   if (!strncmp(s, "brake", 5) && (s[5] == ' ' || s[5] == 0)) {   // v1.5: taken at any time; stops everything first
     if (PIN_BRAKE < 0) { Serial.println("# brake: no BRAKE pin on this board"); return; }
     const char *a = s + 5;
@@ -1636,7 +1797,8 @@ static void handleLine(char *s) {
     if (target > 0 || duty > 0 || loopMode != LOOP_OFF || revPhase != REV_OFF || btPhase != BT_OFF) { Serial.printf("# %s: loop off and duty 0 first\n", s); return; }
     // v2: the settings file (v2_cfg.ino) instead of the NVS blob; the replies as v1.6
     if (!strcmp(s, "save")) {
-      if (v2Save()) Serial.printf("# saved: set v%u, save #%lu (cap stored %.1f; a boot restores at most %.0f)\n", (unsigned)CFG_SCHEMA, (unsigned long)setSaves, cap, CAP_BOOT_MAX);
+      if (v2Save()) Serial.printf("# saved: set v%u, save #%lu (cap stored %.1f; a boot restores %s)\n", (unsigned)CFG_SCHEMA, (unsigned long)setSaves,
+                                  capToSave(cap, capHeldFrom), unlockOn() ? "it (speed unlock on)" : "at most 13");   // Task 90
       else Serial.println("# save FAILED (settings file)");
     } else if (!strcmp(s, "load")) {
       v2Load();
@@ -1722,7 +1884,7 @@ static void handleLine(char *s) {
     float v = atof(s + 3);
     if (v < 0) v = 0;
     if (v > 100) v = 100;
-    cap = v;
+    cap = v; capHeldFrom = -1;          // Task 90: a cap set by hand ends the boot's hold
     if (target > maxDuty()) target = maxDuty();
     if (duty > maxDuty()) { duty = maxDuty(); writeSpeed(duty); }
     Serial.printf("# cap %.1f\n", cap);
@@ -1767,6 +1929,7 @@ static void readSerial() {
     if (c == '\r' || c == '\n') {
       if (n == 0 && lastEol && c != lastEol) { lastEol = 0; continue; }   // second half of CR LF
       lastEol = c; buf[n] = 0; handleLine(buf); n = 0;
+      stopsUpdate();                         // v2.8: a stop and a new start in one burst are two episodes
     } else {
       lastEol = 0;
       if (n < (int)sizeof buf - 1) buf[n++] = (char)c;
@@ -1791,10 +1954,17 @@ static void report(uint32_t ms, uint32_t dtMs) {
     fmtDuty(d[c], sizeof d[c], t[c].hiUs - hi0[c], t[c].loUs - lo0[c]);
     hi0[c] = t[c].hiUs; lo0[c] = t[c].loUs;
   }
-  Serial.printf("R ms=%lu duty=%.1f tgt=%.1f cap=%.1f pos=%d cps=%.0f tps=%.2f | A e=%lu d=%s | B e=%lu d=%s | out=%s rst=%s boot=%lu dir=%c brk=%d in=%s sim=%d\n",
+  char line[400];                           // v2.9: built first, then sent whole (about 210-250 bytes)
+  int k = snprintf(line, sizeof line, "R ms=%lu duty=%.1f tgt=%.1f cap=%.1f pos=%d cps=%.0f tps=%.2f | A e=%lu d=%s | B e=%lu d=%s | out=%s rst=%s boot=%lu dir=%c brk=%d in=%s sim=%d flt=%d stop=%d stops=%lu",
                 (unsigned long)ms, duty, target, cap, pos, cps, cps / cpr,
                 (unsigned long)t[0].edges, d[0], (unsigned long)t[1].edges, d[1], outWord(), resetReason(rr),
-                (unsigned long)bootCount, dirRev ? 'R' : 'F', brakeOn ? 1 : 0, inWord(), simOn ? 1 : 0);
+                (unsigned long)bootCount, dirRev ? 'R' : 'F', brakeOn ? 1 : 0, inWord(), simOn ? 1 : 0,
+                nodeFault(), stops.last, (unsigned long)stops.count);
+  if (k < 0 || k >= (int)sizeof line - 2) return;
+  k += v2DriveTail(line + k, sizeof line - 1 - k);     // v2.9: vt= en= arm= ph= rx= rxsame= (v2_input.ino)
+  if (k > (int)sizeof line - 2) return;                // never a cut line
+  line[k++] = '\n';
+  usbWhole(line, k);
 }
 
 void setup() {
@@ -1813,12 +1983,12 @@ void setup() {
   if (rr == ESP_RST_POWERON || bootMagic != 0x4E4F4445) { bootMagic = 0x4E4F4445; bootCount = 0; }
   bootCount++;
 
-#if !ARDUINO_USB_CDC_ON_BOOT
-  Serial.setTxBufferSize(4096);            // v1.1: V trace lines go out without blocking the loop
-#endif
+  Serial.setTxBufferSize(USB_TX_RING);     // v1.1: V trace lines go out without blocking the loop. v2.9: on the S3's
+                                           // USB (HWCDC) too, before begin(): the core's 256 bytes tore every line longer
+                                           // than that (Task 83's `s` lines; v2.9's R line is about 210-250)
   Serial.begin(115200);
 #if ARDUINO_USB_CDC_ON_BOOT
-  Serial.setTxTimeoutMs(0);
+  Serial.setTxTimeoutMs(USB_TX_TIMEOUT_MS);   // v2.10b: was 0 (see src/nodeiface.h)
 #endif
   Serial.printf("# BOOT %s %s | reset %s | boot %lu | speed pin GPIO%d before setup drove it: %s (%lu of %lu samples high), "
                 "output %s, out signal %lu%s | driven low %lld us after start | LEDC module reset\n",
@@ -1857,7 +2027,7 @@ void setup() {
   ta.name = "rev";
   if (esp_timer_create(&ta, &revTimer) == ESP_OK) esp_timer_start_periodic(revTimer, 1000);
   else Serial.println("# rev sampler FAILED (esp_timer)");
-  lastCmdMs = millis();
+  cmdWd.feed(millis());
 }
 
 void loop() {
@@ -1867,10 +2037,14 @@ void loop() {
   lpdMark("serial");
   uint32_t now = millis();
 
-  if (inMode == 0 && wdMode == WD_OFF && (target > 0 || duty > 0 || loopMode != LOOP_OFF) && now - lastCmdMs > WATCHDOG_MS) stopNow("watchdog");   // v2: serial mode only; Task 59: the page drive has its own heartbeat
+  // v2: serial mode only; Task 59: the page drive has its own heartbeat; v2.11: so has a motor measure from the page
+  if (inMode == 0 && wdMode == WD_OFF && !(mmOn && mmBy == 2) &&
+      cmdWd.trips(now, target > 0 || duty > 0 || loopMode != LOOP_OFF || mmOn)) stopNow("watchdog");
+  mmLoop(now);                                         // v2.11: motor measure sets the target, DIR and BRAKE
+  bptStep(now);                                        // Task 91: brake pulse test
   if (!modeDac && !pwmOk) {                            // no PWM: never above 0
     target = 0; duty = 0;
-    if (loopMode != LOOP_OFF) loopEnd("PWM output not ok", true);
+    if (loopMode != LOOP_OFF) { stops.note(STOP_OUTPUT); loopEnd("PWM output not ok", true); }
   }
 
   float dt = (now - lastLoop) / 1000.0f;
@@ -1910,7 +2084,9 @@ void loop() {
     report(now, now - lastRep ? now - lastRep : 1);
     lastRep = now;
   }
+  { static uint32_t nextWatch = 0; if ((int32_t)(now - nextWatch) >= 0) { nextWatch = now + 50; usbWatch(); } }   // v2.9; v2.10 no purge
   lpdMark("report");
+  stopsUpdate();                                       // v2.8
   delay(1);
   lpdMark("delay1");
 }

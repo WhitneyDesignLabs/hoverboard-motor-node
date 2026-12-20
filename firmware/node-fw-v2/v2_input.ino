@@ -9,22 +9,26 @@
 // inject pot <0..4095>|off               pot reading instead of the ADC
 // inject sw <rev|brake|enable|boot> <0|1|off> switch PIN LEVEL instead of the pin: 0 = LOW = contact closed to ground.
 //                                        rev: 0 = reverse; brake (normally closed): 1 = open = BRAKE; enable: 0 = on
-// inject ibus good|corrupt|failsafe|stop  built-in frame source every 7 ms: good frames, bad checksums, failsafe
-//                                        (throttle 900 us), or nothing (frames missing). The UART is ignored meanwhile.
+// inject ibus good|corrupt|failsafe|stop|lostmark  built-in frame source every 7 ms: good frames, bad checksums,
+//                                        failsafe (throttle 900 us), nothing (frames missing), or (Task 79) good frames
+//                                        whose throttle word carries the lost-link mark 0x2000 (value unchanged).
+//                                        The UART is ignored meanwhile.
 // inject ibus <hex bytes ...>            raw bytes into the parser, 87 us apart (115200 baud)
 // inject ch <1..14> <800..2200>          a channel of the built-in source
 // inject off                             every injection off (real pins, UART)
 //
 // Mode pot: pot wiper on GPIO2 (ADC, internal pull-down: a broken wiper reads 0), forward/reverse switch GPIO11 to
-// ground (closed = reverse), brake button GPIO12 NORMALLY CLOSED to ground (open = brake), enable switch GPIO9 to
-// ground (closed = enabled); switches on internal pull-ups.
+// ground (closed = reverse), brake button GPIO12 NORMALLY CLOSED to ground (open = brake), enable switch GPIO1 to
+// ground (closed = enabled; v2.11, was GPIO9, kept free for CAN TX); switches on internal pull-ups.
 // Mode ibus: FlySky iBUS receive on GPIO13 (UART1, 115200 8N1, RX only, internal pull-up: idle high).
+// v2.11 (Task 89): with ibus_auto set and that switch on, the speed target comes from USB v (the radio-to-USB
+// handover, src/nodeiface.h Handover); a channel line C every ibus_line_ms in radio mode.
 // Both: SAFE START, ramps, reverse and brake behaviour in src/drivectl.h; the speed loop (v) does the rest. Serial
 // motion commands are refused while pot or ibus owns the wheel; status and cfg still work. A latched loop fault is
 // cleared by the enable input going off then on (or clear).
 #include <driver/rtc_io.h>
 
-static const int PIN_POT = 2, PIN_SW_REV = 11, PIN_SW_BRAKE = 12, PIN_SW_EN = 9, PIN_IBUS = 13;
+static const int PIN_POT = 2, PIN_SW_REV = 11, PIN_SW_BRAKE = 12, PIN_SW_EN = 1, PIN_IBUS = 13;   // v2.11: enable GPIO1 (was 9)
 
 // ---------------------------------------------------------------- simulated wheel
 static SimWheel simW;
@@ -82,25 +86,79 @@ static bool v2SimCmd(const char *a) {
 // ---------------------------------------------------------------- injected inputs
 static int injPot = -1;                 // raw ADC, -1 = the pin
 static int injSw[4] = {-1, -1, -1, -1}; // rev, brake, enable, boot (BOOT button GPIO0) pin levels, -1 = the pins
-static int genMode = 0;                 // 0 off (UART), 1 good, 2 corrupt, 3 failsafe, 4 stopped
+static int genMode = 0;                 // 0 off (UART), 1 good, 2 corrupt, 3 failsafe, 4 stopped, 5 lostmark (Task 79)
 static uint16_t genCh[IBUS_NCH];
 static uint32_t genNextUs = 0;
-static const char *const GEN_NAMES[] = {"off", "good", "corrupt", "failsafe", "stop"};
+static const char *const GEN_NAMES[] = {"off", "good", "corrupt", "failsafe", "stop", "lostmark"};
+static const int GEN_LAST = 5;
 
 // ---------------------------------------------------------------- iBUS
 static IbusParser ibp;
+static IbusFrozen ibFrozen;              // Task 77: a frozen radio (transmitter off, receiver repeating its last frame)
 static int ibusRangeNow = 2;             // Task 61: speed-range switch position (0 low, 1 middle, 2 high / none)
 static bool ibusHave = false;
 static uint32_t ibusLastGoodMs = 0, ibusLastGoodUs = 0;
 static bool ibusUart = false;
+static int ibusLink = IBL_NONE;          // Task 84: the last radio link check (ibus.h ibusLinkCheck), for rx= on R
+static Handover ho;                      // v2.11 (Task 89): the radio-to-USB handover (src/nodeiface.h)
+static void hoFeed(uint32_t now) { ho.feed(now); }
 
+// Task 76: raw capture for study ("ibraw on|off"). Every burst of bytes from the receiver, cut at a gap of 1.5 ms or
+// more (a frame is 32 bytes in 2.8 ms, one every 7 ms), whole and unmasked, whatever its header or checksum. Printed
+// from the main loop as "IB <us of first byte> <len> <parser good count> <hex>" only while the USB has room; what
+// does not fit is counted, never waited for. Nothing in the drive reads it.
+struct IbRaw { uint32_t us; uint32_t good; uint8_t len; uint8_t f[48]; };
+static IbRaw ibRaw[64];
+static uint16_t ibRawHead = 0, ibRawTail = 0;
+static uint32_t ibRawDrop = 0, ibRawN = 0, ibRawLastUs = 0;
+static bool ibRawOn = false;
+static IbRaw ibRawCur;
+static void ibRawClose() {
+  if (!ibRawCur.len) return;
+  ibRawCur.good = ibp.good;
+  uint16_t nx = (ibRawHead + 1) & 63;
+  if (nx == ibRawTail) ibRawDrop++;
+  else { ibRaw[ibRawHead] = ibRawCur; ibRawHead = nx; }
+  ibRawCur.len = 0;
+}
+static void ibRawByte(uint8_t b, uint32_t us) {
+  if (ibRawCur.len && (uint32_t)(us - ibRawLastUs) >= 1500) ibRawClose();
+  if (!ibRawCur.len) ibRawCur.us = us;
+  ibRawCur.f[ibRawCur.len++] = b;
+  ibRawLastUs = us;
+  if (ibRawCur.len >= sizeof ibRawCur.f) ibRawClose();
+}
+static void ibRawPrint() {
+  if (ibRawCur.len && (uint32_t)((uint32_t)esp_timer_get_time() - ibRawLastUs) >= 1500) ibRawClose();
+  char line[150];
+  while (ibRawTail != ibRawHead && Serial.availableForWrite() >= (int)sizeof line) {
+    const IbRaw &r = ibRaw[ibRawTail];
+    int k = snprintf(line, sizeof line, "IB %lu %u %lu ", (unsigned long)r.us, (unsigned)r.len, (unsigned long)r.good);
+    for (int i = 0; i < r.len && k < (int)sizeof line - 3; i++) k += snprintf(line + k, sizeof line - k, "%02x", r.f[i]);
+    Serial.println(line); ibRawN++;
+    ibRawTail = (ibRawTail + 1) & 63;
+  }
+}
 static void ibusByte(uint8_t b, uint32_t us) {
-  if (ibp.feed(b, us) == 1) { ibusHave = true; ibusLastGoodMs = millis(); ibusLastGoodUs = us; }
+  if (ibRawOn) ibRawByte(b, us);
+  if (ibp.feed(b, us) == 1) { ibusHave = true; ibusLastGoodMs = millis(); ibusLastGoodUs = us; ibFrozen.frame(ibp.buf, ibusLastGoodMs); }
+}
+static bool v2IbRawCmd(const char *a) {
+  if (!strcmp(a, "on")) {
+    ibRawHead = ibRawTail = 0; ibRawCur.len = 0; ibRawDrop = ibRawN = 0; ibRawOn = true;
+    OUT.printf("# ibraw on at %lu us: IB <us> <len> <good> <hex>, every burst from the receiver (mode ibus only)%s\n",
+               (unsigned long)esp_timer_get_time(), inMode == 2 ? "" : " -- NOT in mode ibus: nothing will come");
+    return true;
+  }
+  if (!strcmp(a, "off")) { ibRawOn = false; ibRawPrint(); }
+  OUT.printf("# ibraw %s: %lu bursts printed, %lu dropped (USB full)\n", ibRawOn ? "on" : "off", (unsigned long)ibRawN, (unsigned long)ibRawDrop);
+  return true;
 }
 static void ibusPump() {
   uint32_t nowUs = (uint32_t)esp_timer_get_time();
   if (genMode == 0) {
     if (ibusUart) { int k = 0; while (Serial1.available() && k++ < 256) ibusByte((uint8_t)Serial1.read(), (uint32_t)esp_timer_get_time()); }
+    if (ibRawOn) ibRawPrint();
     return;
   }
   if (genMode == 4) return;
@@ -109,6 +167,7 @@ static void ibusPump() {
   uint16_t v[IBUS_NCH];
   memcpy(v, genCh, sizeof v);
   if (genMode == 3 && cfg.ibus_thr >= 1) v[cfg.ibus_thr - 1] = 900;
+  if (genMode == 5 && cfg.ibus_thr >= 1) v[cfg.ibus_thr - 1] |= 0x2000;   // Task 79: the lost-link mark
   uint8_t f[IBUS_LEN];
   ibusBuild(v, f, genMode == 2);
   for (int i = 0; i < IBUS_LEN; i++) ibusByte(f[i], nowUs + 87 * i);
@@ -153,7 +212,7 @@ static bool v2InjectCmd(const char *a) {
   }
   if (!strncmp(a, "ibus ", 5)) {
     const char *w = a + 5;
-    for (int m = 1; m <= 4; m++) if (!strcmp(w, GEN_NAMES[m])) {
+    for (int m = 1; m <= GEN_LAST; m++) if (!strcmp(w, GEN_NAMES[m])) {
       genMode = m; genNextUs = (uint32_t)esp_timer_get_time();
       OUT.printf("# inject ibus %s at %lu ms%s\n", w, (unsigned long)millis(), m == 4 ? " (frames stop now)" : " (every 7 ms; UART ignored)");
       return true;
@@ -164,7 +223,7 @@ static bool v2InjectCmd(const char *a) {
       while (*p == ' ') p++;
       if (!*p) break;
       char *e; long v = strtol(p, &e, 16);
-      if (e == p || v < 0 || v > 255 || (*e && *e != ' ')) { OUT.println("# inject ibus: hex bytes like 20 40 dc 05 ..., or good|corrupt|failsafe|stop"); return true; }
+      if (e == p || v < 0 || v > 255 || (*e && *e != ' ')) { OUT.println("# inject ibus: hex bytes like 20 40 dc 05 ..., or good|corrupt|failsafe|stop|lostmark"); return true; }
       bytes[n++] = (uint8_t)v; p = e;
     }
     uint32_t t0 = (uint32_t)esp_timer_get_time();
@@ -173,7 +232,7 @@ static bool v2InjectCmd(const char *a) {
     OUT.printf("# inject ibus: %d bytes in; frames good +%lu bad +%lu\n", n, (unsigned long)(ibp.good - g0), (unsigned long)(ibp.bad - b0));
     return true;
   }
-  OUT.println("# inject: pot <raw>|off | sw <rev|brake|enable|boot> <0|1|off> | ibus good|corrupt|failsafe|stop|<hex..> | ch <n> <us> | off");
+  OUT.println("# inject: pot <raw>|off | sw <rev|brake|enable|boot> <0|1|off> | ibus good|corrupt|failsafe|stop|lostmark|<hex..> | ch <n> <us> | off");
   return true;
 }
 
@@ -207,17 +266,23 @@ static void modeBegin(int m) {
     Serial1.begin(115200, SERIAL_8N1, PIN_IBUS, -1);      // RX only
     gpio_pullup_en((gpio_num_t)PIN_IBUS);                 // idle high, no noise with the receiver unplugged
     ibusUart = true;
-    ibp.reset(); ibusHave = false;
+    ibp.reset(); ibusHave = false; ibFrozen.reset(); ibusLink = IBL_NONE;
+    ho.reset();
   }
 }
 static void driveCfgFromCfg() {
-  drive.cfg.speedMax = cfg.speed_max; drive.cfg.rampUp = cfg.ramp_up; drive.cfg.rampDown = cfg.ramp_down;
+  drive.cfg.speedMax = cfg.speed_max;
+  drive.cfg.rampUp = cfgRampRate(cfg.speed_max, cfg.ramp_up_s);         // Task 91: seconds to and from the top speed
+  drive.cfg.rampDown = cfgRampRate(cfg.speed_max, cfg.ramp_down_s);
+  drive.cfg.brakeStopAbove = cfg.brake_stop_above;                      // Task 91 (v2.12a): full brake on a stop above this
   drive.cfg.reverse = cfg.reverse; drive.cfg.immMax = cfg.immediate_max; drive.cfg.brakeMode = cfg.brake_mode;
   drive.cfg.brakeHoldMs = cfg.brake_hold_ms; drive.cfg.brakeMaxMs = cfg.brake_max_ms;
+  drive.cfg.brakeRelease = cfg.brake_release;           // Task 74
 }
 static void v2ApplyRuntime(bool boot) {
   driveCfgFromCfg();
   if (cfg.mode != inMode) {
+    stops.note(STOP_SETTINGS);                           // Task 82: a mode change ends an armed drive
     modeEnd(inMode);
     if (driveBrakeOwned) { if (brakeOn) brakeSet(false, "input mode changed"); driveBrakeOwned = false; }   // the input's brake goes with it
     inMode = cfg.mode;
@@ -246,11 +311,27 @@ static void inputOnStop(const char *why) {
 }
 static bool v2Refuse(const char *s) {
   if (inMode == 0) return false;
+  if (inMode == 2 && !strncmp(s, "v ", 2) && cfg.ibus_auto && ho.src == SRC_USB) {   // v2.11: the handover
+    float x = 0;
+    if (sscanf(s + 2, "%f", &x) != 1 || fabsf(x) > vLimit()) { OUT.printf("# v: usage v <turns/s, signed, |v| <= %g>\n", vLimit()); return true; }
+    if (!drive.armed) { OUT.printf("# v %+.3f dropped: the drive is stopped (%s); it arms at 0, then the next v drives\n", x, drive.disarmWhy); return true; }
+    ho.takeV(x, millis());
+    float share = cfg.ibus_range ? ibusRangeShare(ibusRangeNow, cfg.range_lo, cfg.range_mid) : 1.0f;   // Task 90: the range switch
+    float lim = cfg.speed_max * share;                                                                  // governs USB v too
+    if (fabsf(x) > lim) {
+      if (cfg.ibus_range && share < 1.0f) OUT.printf("# v %+.3f turns/s (radio handover: USB drives; held to %.2f: range switch %s, %.2f of speed_max %.2f)\n",
+                                                   x, lim, IBUS_RANGE_WORDS[ibusRangeNow], share, cfg.speed_max);
+      else OUT.printf("# v %+.3f turns/s (radio handover: USB drives; held to speed_max %.2f)\n", x, cfg.speed_max);
+    } else OUT.printf("# v %+.3f turns/s (radio handover: USB drives)\n", x);
+    return true;
+  }
   static const char *const W[] = {"v ", "pos ", "wig ", "rev", "stopcmp ", "brakerev ", "brakep ", "dir ", "faulttest"};
   bool motion = s[0] == 'p' && (s[1] == ' ' || isdigit((unsigned char)s[1]));
   for (auto w : W) if (!strncmp(s, w, strlen(w))) motion = true;
   if (!motion) return false;
-  OUT.printf("# refused %s: mode %s owns the wheel (cfg set mode serial for serial motion commands)\n", s, inWord());
+  if (inMode == 2 && cfg.ibus_auto && !strncmp(s, "v ", 2))
+    OUT.printf("# refused %s: the radio's handover switch (channel %d) is off: the radio owns the wheel\n", s, (int)cfg.ibus_auto);
+  else OUT.printf("# refused %s: mode %s owns the wheel (cfg set mode serial for serial motion commands)\n", s, inWord());
   return true;
 }
 
@@ -268,51 +349,131 @@ static DriveIn readPot(float dtMs) {
   float fwd = cfg.fwd_dir == 0 ? -1.0f : 1.0f;            // DIR F = counts down
   in.valid = true;
   in.cmd = thr * fwd * (reverse ? -1.0f : 1.0f);
-  in.brakeReq = cfg.sw_brake && brk == 1;
-  in.enable = !cfg.sw_enable || en == 0;
+  driveInPot(in, cfg.sw_brake, brk, cfg.sw_enable, en);   // Task 74: the brake button is a deliberate brake (brake_release)
   return in;
 }
 static DriveIn readIbus() {
   DriveIn in;
   uint32_t age = millis() - ibusLastGoodMs;
-  int used[5] = {cfg.ibus_thr, cfg.ibus_steer, cfg.ibus_brake, cfg.ibus_enable, cfg.ibus_range};   // Task 61: the range channel too
+  int used[6] = {cfg.ibus_thr, cfg.ibus_steer, cfg.ibus_brake, cfg.ibus_enable, cfg.ibus_range, cfg.ibus_auto};   // Task 61: range; v2.11: handover
   in.valid = false;
-  if (!ibusHave) snprintf(inWhy, sizeof inWhy, "no iBUS frame yet");
-  else if (age > (uint32_t)cfg.ibus_timeout_ms) snprintf(inWhy, sizeof inWhy, "no valid iBUS frame for %lu ms", (unsigned long)age);
-  else if (ibp.badRun >= (uint32_t)cfg.ibus_bad_run) snprintf(inWhy, sizeof inWhy, "%lu bad iBUS checksums in a row", (unsigned long)ibp.badRun);
-  else if (ibusFailsafe(ibp, used, 5, cfg.ibus_fs_lo, cfg.ibus_fs_hi)) {
-    int bad = cfg.ibus_thr;                                 // name the channel that is out of range
-    for (int i = 0; i < 5; i++) if (used[i] >= 1 && used[i] <= IBUS_NCH && (ibp.chan(used[i]) < cfg.ibus_fs_lo || ibp.chan(used[i]) > cfg.ibus_fs_hi)) { bad = used[i]; break; }
-    snprintf(inWhy, sizeof inWhy, "iBUS failsafe values (ch%d = %u us)", bad, ibp.chan(bad));
-  }
-  else in.valid = true;
-  in.why = inWhy;
   float thr = ibusNorm(ibp.chan(cfg.ibus_thr), cfg.ibus_dead_us);
   float steer = cfg.ibus_steer ? ibusNorm(ibp.chan(cfg.ibus_steer), cfg.ibus_dead_us) : 0;
+  bool sticksNeutral = thr == 0 && steer == 0;                       // Task 77: inside the dead band
+  // or the ramped target not yet zero. v2.11: not while USB drives (handover): a transmitter left alone at neutral
+  // sends the same frames for many seconds (Task 76) and must not stop a PC drive as frozen; lost link still does
+  bool motionAsked = !sticksNeutral || (ho.src == SRC_RADIO && fabsf(drive.vt) > 1e-4f);
+  // Task 84: the checks in one place (ibus.h), so the stop reason and the R line's rx= word agree; same order and texts
+  bool fs = ibusFailsafe(ibp, used, 6, cfg.ibus_fs_lo, cfg.ibus_fs_hi);
+  ibusLink = ibusLinkCheck(ibusHave, age, (uint32_t)cfg.ibus_timeout_ms, ibp.badRun, (uint32_t)cfg.ibus_bad_run,
+                           ibusFlagLost(ibp, cfg.ibus_flag_lost != 0), fs, ibFrozen, millis(), (uint32_t)cfg.ibus_frozen_ms,
+                           motionAsked, sticksNeutral);
+  switch (ibusLink) {
+    case IBL_NONE: snprintf(inWhy, sizeof inWhy, "no iBUS frame yet"); break;
+    case IBL_TIMEOUT: snprintf(inWhy, sizeof inWhy, "no valid iBUS frame for %lu ms", (unsigned long)age); break;
+    case IBL_BADRUN: snprintf(inWhy, sizeof inWhy, "%lu bad iBUS checksums in a row", (unsigned long)ibp.badRun); break;
+    case IBL_FLAG: snprintf(inWhy, sizeof inWhy, "signal lost (flagged)"); break;   // Task 79: the receiver's lost-link mark
+    case IBL_FAILSAFE: {
+      int bad = cfg.ibus_thr;                                 // name the channel that is out of range
+      for (int i = 0; i < 6; i++) if (used[i] >= 1 && used[i] <= IBUS_NCH && (ibp.chan(used[i]) < cfg.ibus_fs_lo || ibp.chan(used[i]) > cfg.ibus_fs_hi)) { bad = used[i]; break; }
+      snprintf(inWhy, sizeof inWhy, "iBUS failsafe values (ch%d = %u us)", bad, ibp.chan(bad));
+      break;
+    }
+    case IBL_FROZEN: snprintf(inWhy, sizeof inWhy, "signal lost (frozen)"); break;   // Task 77
+    default: in.valid = true;
+  }
+  in.why = inWhy;
   float fwd = cfg.fwd_dir == 0 ? -1.0f : 1.0f;
   in.cmd = ibusMix(thr, steer, cfg.ibus_steer_gain, cfg.side == 1) * fwd;
   ibusRangeNow = cfg.ibus_range ? ibusRangePos(ibp.chan(cfg.ibus_range)) : 2;   // Task 61: none = always full
   in.range = cfg.ibus_range ? ibusRangeShare(ibusRangeNow, cfg.range_lo, cfg.range_mid) : 1.0f;
-  in.brakeReq = cfg.ibus_brake && ibp.chan(cfg.ibus_brake) > cfg.ibus_sw_on_us;
-  in.enable = !cfg.ibus_enable || ibp.chan(cfg.ibus_enable) > cfg.ibus_sw_on_us;
+  driveInIbus(in, cfg.ibus_brake, cfg.ibus_brake ? ibp.chan(cfg.ibus_brake) : 0, cfg.ibus_enable,   // Task 74: the brake
+              cfg.ibus_enable ? ibp.chan(cfg.ibus_enable) : 0, cfg.ibus_sw_on_us);           // channel: brake_release
+  // v2.11: the handover. A change of source is a stop for this step (code 18); USB: v as a share of speed_max
+  uint32_t now = millis();
+  int chg = handoverApply(ho, in, cfg.ibus_auto, cfg.ibus_auto ? ibp.chan(cfg.ibus_auto) : 0, cfg.ibus_sw_on_us, cfg.speed_max, now);
+  if (chg) OUT.printf("# handover: %s (ch%d = %u us)%s | t=%lu ms\n", chg > 0 ? "speed from USB v; the sticks are ignored for speed" : "speed from the radio again",
+                      (int)cfg.ibus_auto, ibp.chan(cfg.ibus_auto), chg > 0 ? ": target 0 until a v arrives" : ": the stick must be at neutral first", (unsigned long)now);
+  if (ho.stale(now, fabsf(drive.vt) > 1e-4f)) {            // USB drives, no v or k for over 1 s: the watchdog
+    ho.dropV();
+    if (drive.armed) { stops.note(STOP_WATCHDOG); drive.fault("watchdog", now); OUT.printf("# stop (watchdog): no v or k for 1 s while USB drives (handover) | t=%lu ms\n", (unsigned long)now); }
+  }
   return in;
 }
 
+// Task 79: "none seen", or "LOST: ch2 word 0x23E8 in the last frame (12 frames so far)", or the last one seen
+static const char *ibFlagWord() {
+  static char w[96];
+  if (ibp.flagCh) snprintf(w, sizeof w, "%s: ch%d word 0x%04X in the last frame (%lu so far)", cfg.ibus_flag_lost ? "LOST" : "IGNORED (ibus_flag_lost off)",
+                           ibp.flagCh, ibp.flagWord, (unsigned long)ibp.flaggedFrames);
+  else if (ibp.flaggedFrames) snprintf(w, sizeof w, "none now (%lu seen, last ch%d word 0x%04X)", (unsigned long)ibp.flaggedFrames, ibp.lastFlagCh, ibp.lastFlagWord);
+  else snprintf(w, sizeof w, "none seen");
+  return w;
+}
+// Task 77: "1500 ms", "off", or "LATCHED at 1500 ms"
+static const char *ibFrozenWord() {
+  static char w[32];
+  if (cfg.ibus_frozen_ms <= 0) return "off";
+  snprintf(w, sizeof w, "%s%.0f ms", ibFrozen.latched ? "LATCHED at " : "", cfg.ibus_frozen_ms);
+  return w;
+}
+static const char *hoWord() {   // v2.11: "off (ibus_auto 0)" or "ch6 = 1000 us: radio drives" / "...: USB drives, v +0.500"
+  static char w[80];
+  if (!cfg.ibus_auto) return "off (ibus_auto 0)";
+  if (ho.src == SRC_USB) snprintf(w, sizeof w, "ch%d = %u us: USB drives, %s", (int)cfg.ibus_auto, ibp.chan(cfg.ibus_auto),
+                                  ho.haveV ? (String("v ") + String(ho.v, 3)).c_str() : "no v since the switch (target 0)");
+  else snprintf(w, sizeof w, "ch%d = %u us: the radio drives", (int)cfg.ibus_auto, ibp.chan(cfg.ibus_auto));
+  return w;
+}
 static void v2InputStatus() {
-  OUT.printf("# input mode=%s armed=%d phase=%s vt=%+.3f turns/s wheel=%+.3f turns/s brake=%s%s loop=%s | stopped for: %s | now: %s\n",
+  char line[420];                         // Task 84: each line built first, then sent whole (v2_cfg.ino)
+  int k = snprintf(line, sizeof line, "# input mode=%s armed=%d phase=%s vt=%+.3f turns/s wheel=%+.3f turns/s brake=%s%s loop=%s brake_release=%s | stopped for: %s | now: %s\n",
                 inWord(), drive.armed ? 1 : 0, drive.phName(), drive.vt, lpVm / cpr, brakeOn ? "ON" : "off",
-                driveBrakeOwned ? "(input)" : "", loopWord(), drive.armed ? "-" : drive.disarmWhy, inMode ? inNow : "-");
-  if (inMode == 1 || injPot >= 0) OUT.printf("# input pot raw=%d throttle=%.3f | sw rev=%d brake=%d enable=%d (pin levels; 0 = closed)\n", potRawLast, potThrLast,
+                driveBrakeOwned ? "(input)" : "", loopWord(), inMode == 1 ? "neutral (pot mode: always)" : cfg.brake_release ? "neutral" : "resume",   // Task 79
+                drive.armed ? "-" : drive.disarmWhy, inMode ? inNow : "-");
+  outWhole(line, k, sizeof line);
+  if (inMode == 1 || injPot >= 0) { k = snprintf(line, sizeof line, "# input pot raw=%d throttle=%.3f | sw rev=%d brake=%d enable=%d (pin levels; 0 = closed)\n", potRawLast, potThrLast,
                                                 injSw[0] >= 0 ? injSw[0] : digitalRead(PIN_SW_REV), injSw[1] >= 0 ? injSw[1] : digitalRead(PIN_SW_BRAKE),
                                                 injSw[2] >= 0 ? injSw[2] : digitalRead(PIN_SW_EN));
-  if (inMode == 2 || genMode) OUT.printf("# input ibus frames good=%lu bad=%lu badrun=%lu resync=%lu last good %lu ms ago | thr=%u steer=%u brake=%u enable=%u range=%u (%s, %.2f of top speed) | source=%s\n",
+                                    outWhole(line, k, sizeof line); }
+  if (inMode == 2 || genMode) { k = snprintf(line, sizeof line, "# input ibus frames good=%lu bad=%lu badrun=%lu resync=%lu last good %lu ms ago | unchanged %lu ms (frozen stop %s) | lost-link mark %s (rule %s) | thr=%u steer=%u brake=%u enable=%u range=%u (%s, %.2f of top speed) | source=%s | handover %s\n",
                                             (unsigned long)ibp.good, (unsigned long)ibp.bad, (unsigned long)ibp.badRun, (unsigned long)ibp.resync,
-                                            (unsigned long)(ibusHave ? millis() - ibusLastGoodMs : 0), ibp.chan(cfg.ibus_thr), ibp.chan(cfg.ibus_steer),
+                                            (unsigned long)(ibusHave ? millis() - ibusLastGoodMs : 0),
+                                            (unsigned long)ibFrozen.ageMs(millis()), ibFrozenWord(), ibFlagWord(), cfg.ibus_flag_lost ? "on" : "off",
+                                            ibp.chan(cfg.ibus_thr), ibp.chan(cfg.ibus_steer),
                                             ibp.chan(cfg.ibus_brake), ibp.chan(cfg.ibus_enable), ibp.chan(cfg.ibus_range),
                                             cfg.ibus_range ? IBUS_RANGE_WORDS[ibusRangeNow] : "no channel",
                                             cfg.ibus_range ? ibusRangeShare(ibusRangeNow, cfg.range_lo, cfg.range_mid) : 1.0f,
-                                            genMode ? GEN_NAMES[genMode] : "UART GPIO13");
+                                            genMode ? GEN_NAMES[genMode] : "UART GPIO13", hoWord());
+                                outWhole(line, k, sizeof line); }
 }
+
+// Task 84: the speed target now, turns/s, wire sign: the pot, radio or page drive's target, else a running v loop's,
+// else 0 (pos and wig hold a position: no speed target asked for). The page's "vt" and the R line's vt= use this one.
+static float speedTargetNow() {
+  return (inMode || wdMode != WD_OFF) ? drive.vt : (loopMode == LOOP_V ? lpVcmd / cpr : 0.0f);
+}
+// Task 84: the R line's tail after stops= (src/nodeiface.h formatDriveTail): vt= en= arm= ph= rx= rxsame=; v2.11: src=
+static int rxStateNow() { return inMode == 2 ? rxStateOf(ibusLink, ibFrozen.ageMs(millis())) : RX_NA; }
+static uint32_t rxSameNow() { return inMode == 2 ? ibFrozen.ageMs(millis()) : 0; }
+static int v2DriveTail(char *out, size_t n) {
+  return formatDriveTail(out, n, inMode, speedTargetNow(), inLastOk && inLast.enable, drive.armed, drive.phName(),
+                         rxStateNow(), rxSameNow(), ho.src);
+}
+// v2.11 (Task 89): the channel line, radio mode, every ibus_line_ms (0 = off), whole or not at all like R
+static void chanLine(uint32_t now) {
+  static uint32_t last = 0;
+  if (inMode != 2 || cfg.ibus_line_ms <= 0 || now - last < (uint32_t)cfg.ibus_line_ms) return;
+  last = now;
+  uint16_t ch[IBUS_NCH];
+  for (int i = 0; i < IBUS_NCH; i++) ch[i] = ibusHave ? ibp.chan(i + 1) : 0;
+  char line[160];
+  int k = formatChanLine(line, sizeof line - 1, now, rxStateNow(), ch, IBUS_NCH);
+  if (k <= 0 || k >= (int)sizeof line - 1) return;
+  line[k++] = '\n';
+  usbWhole(line, k);
+}
+
 
 static void v2WifiLoop(uint32_t now);   // v2_wifi.ino
 static bool wifiIsOn();
@@ -323,8 +484,14 @@ static bool wifiIsOn();
 // (drive_max, never above speed_max), forward as fwd_dir, through the drive's ramps and the closed speed loop, as in
 // pot mode. No heartbeat for 500 ms or ARM off: ramp to zero at ramp_down, then the brake per brake_mode, disarmed.
 // STOP (button, space bar), a loop fault, the stall guard, x on USB, a second page arming, the end of setup mode:
-// duty 0 at once, the brake per brake_mode, disarmed. BRAKE: duty 0 and the brake on until the wheel is still (at
-// least brake_hold_ms, at most brake_max_ms), disarmed. Re-arming needs the slider at zero and the wheel stopped again.
+// duty 0 at once, the brake per brake_mode, disarmed. Re-arming needs the slider at zero and the wheel stopped again.
+// Task 74: BRAKE is press-and-hold and does not disarm. While it is held the page's heartbeats carry "b" (and the
+// press itself goes at once as "brake"): duty 0 and the brake on, the page stays armed; let go (a heartbeat without
+// "b"), brake_release says what happens: resume (the target builds up again toward the slider at ramp_up, from the
+// wheel's measured speed if it still turns that way, else from 0: Task 79) or
+// neutral (nothing moves until the slider has been at zero). The heartbeat goes on while it is held, so a lost link
+// still ends in the dead-man (with the brake held: a STOP, the brake per brake_mode). BRAKE from a page that does not
+// hold the drive: as before Task 74, duty 0 and the brake on until the wheel is still (WD_BRAKE).
 static void webAct();
 static bool wifiIsOn();
 static bool encRunning();
@@ -340,6 +507,12 @@ static long wdLastStopMs = -1;               // heartbeat loss: last heartbeat -
 static uint32_t wdSeq = 0;                   // Task 60: newest heartbeat sequence number taken since the arm
 static uint32_t wdLate = 0;                  // Task 60: heartbeats ignored as late (sequence number not newer)
 static uint32_t wdStopAt = 0;                // Task 60: millis() of the last stop or disarm (0: none yet)
+static uint32_t wdBrkRef = 0;                // Task 73: the stop the next "brake ON n ms after" is measured from (0: none)
+static char wdBrkWhat[72] = "";              //          and what that stop was; used once, then cleared
+static float wdPrevVt = 0;                   //          the drive target on the last step (armed: slider to zero)
+static bool wdBrkHeld = false;               // Task 74: the page's BRAKE is held (from the armed page's heartbeats)
+static uint32_t wdBrkHeldMs = 0;             //          since when
+static void wdBrkMark(const char *what) { wdBrkRef = millis() ? millis() : 1; snprintf(wdBrkWhat, sizeof wdBrkWhat, "%s", what); }
 static void statusCompact(String &out);      // Task 60 (v2_wifi.ino): the drive part of the status, for heartbeat replies
 // Task 60: gaps between counted heartbeats since the arm, in 5 ms bins up to 1 s (the last bin: 1 s and over)
 static uint32_t wdGapHist[201], wdGapN = 0, wdGapMax = 0;
@@ -360,7 +533,7 @@ static float wdTop() { return cfg.drive_max < cfg.speed_max ? cfg.drive_max : cf
 static bool wdStill() { return fabsf(lpVm / cpr) < DriveCtl::STILL; }
 static void wdQuietReset() { drive.reset("page drive"); char e[112]; drive.takeEvent(e, sizeof e); }
 static void wdOff() {
-  wdMode = WD_OFF; wdArmed = false;
+  wdMode = WD_OFF; wdArmed = false; wdBrkHeld = false;
   if (brakeOn && driveBrakeOwned) brakeSet(false, "page drive done");
   driveBrakeOwned = false;
   wdQuietReset();
@@ -369,7 +542,8 @@ static void wdOff() {
 static void wdStopNow(const char *why) {
   if (wdMode == WD_OFF || wdMode == WD_STOPPED) return;
   bool brk = wdMode == WD_BRAKE;
-  wdArmed = false; wdStopAt = millis() ? millis() : 1;
+  wdArmed = false; wdBrkHeld = false; wdStopAt = millis() ? millis() : 1;
+  { char b[72]; snprintf(b, sizeof b, "the stop (%s)", why); wdBrkMark(b); }
   snprintf(wdWhy, sizeof wdWhy, "%s", why);
   inputStopping = true;
   if (loopMode != LOOP_OFF) loopEnd(why, false);
@@ -383,12 +557,12 @@ static void wdStopNow(const char *why) {
 // ramp to zero, then the brake per brake_mode, disarmed
 static void wdGentle(const char *why, uint32_t fromMs) {
   if (wdMode != WD_PAGE) return;
-  wdArmed = false; wdMode = WD_ZERO; wdLostMs = fromMs; wdLostLogged = false; wdZeroBraked = false; wdZeroDoneMs = 0;
-  wdStopAt = millis() ? millis() : 1;
+  wdArmed = false; wdBrkHeld = false; wdMode = WD_ZERO; wdLostMs = fromMs; wdLostLogged = false; wdZeroBraked = false; wdZeroDoneMs = 0;
+  wdStopAt = millis() ? millis() : 1; wdBrkMark("the start of the ramp to zero");
   snprintf(wdWhy, sizeof wdWhy, "%s", why);
   webAct();
-  Serial.printf("# drive (page): %s: ramping to zero at %.2f turns/s per s, then brake per brake_mode (%s); disarmed | t=%lu ms\n",
-                why, cfg.ramp_down, BRAKE_WORDS[cfg.brake_mode], (unsigned long)millis());
+  Serial.printf("# drive (page): %s: ramping to zero at %.2f turns/s per s (ramp_down_s %.2f), then brake per brake_mode (%s); disarmed | t=%lu ms\n",
+                why, drive.cfg.rampDown, cfg.ramp_down_s, BRAKE_WORDS[cfg.brake_mode], (unsigned long)millis());
 }
 static void wdBrakeNow(const char *why) {
   if (inMode != 0) return;
@@ -397,7 +571,7 @@ static void wdBrakeNow(const char *why) {
     if (loopMode != LOOP_OFF) loopEnd(why, false);
     inputStopping = false;
   }
-  wdArmed = false; wdMode = WD_BRAKE; wdBrakeMs = millis(); wdStopAt = millis() ? millis() : 1;
+  wdArmed = false; wdBrkHeld = false; wdMode = WD_BRAKE; wdBrakeMs = millis(); wdStopAt = millis() ? millis() : 1; wdBrkMark("the BRAKE press");
   snprintf(wdWhy, sizeof wdWhy, "%s", why);
   webAct();
   Serial.printf("# drive (page): BRAKE (%s): duty 0, brake on until the wheel is still; disarmed | t=%lu ms\n", why, (unsigned long)millis());
@@ -412,38 +586,63 @@ static void wdEnd(const char *why) {
 static void wdFault(const char *why) {
   if (wdMode == WD_PAGE || wdMode == WD_ZERO) wdStopNow(why);
 }
+// Task 74: the armed page's BRAKE held or let go (a counted heartbeat or the press itself)
+static void wdBrkSet(bool held, uint32_t now) {
+  if (held == wdBrkHeld) return;
+  if (held) {
+    wdBrkHeld = true; wdBrkHeldMs = now; wdBrkMark("the BRAKE press");
+    Serial.printf("# drive (page): BRAKE held: duty 0 and the brake on while it is held; %s | t=%lu ms\n",   // Task 77: neutral was wrong
+                  cfg.brake_release ? "a stop: the drive disarms and waits for the slider at 0 (brake_release neutral)"
+                                    : "still armed (brake_release resume)", (unsigned long)now);
+  } else {
+    wdBrkHeld = false;
+    Serial.printf("# drive (page): BRAKE let go after %lu ms: %s | t=%lu ms\n", (unsigned long)(now - wdBrkHeldMs),
+                  cfg.brake_release ? "brake_release neutral: the slider must be at 0 before the wheel moves again"
+                                    : "brake_release resume: the target builds up again toward the slider at ramp_up, from the wheel's speed if it still turns that way", (unsigned long)now);
+  }
+  webAct();
+}
 
-// Task 60: "<verb> <page token> <slider> <seq> [s]". seq: the page's sequence number, rising with every message; a
+// Task 60: "<verb> <page token> <slider> <seq> [flags]". seq: the page's sequence number, rising with every message; a
 // heartbeat counts (proof of life, new slider) only if its seq is newer than every one taken since the arm (the arm's
-// own seq included), so a late one can neither keep the drive alive nor put back an old slider. "s": put the drive
-// part of the status after the first line of the reply (the page stops its separate status poll while armed).
+// own seq included), so a late one can neither keep the drive alive nor put back an old slider. Flags (letters, any
+// order): "s": put the drive part of the status after the first line of the reply (the page stops its separate status
+// poll while armed); "b" (Task 74): the page's BRAKE is held. A counted heartbeat without "b" lets the brake go.
+// "brake" from the armed page (Task 74): a heartbeat with "b", sent at once on the press.
+static String mmWebCmd(const char *verb, uint32_t t, unsigned long seq, int n, const char *flag, const char *ip);   // v2_meas.ino
 static String wdCmd(const char *body, const char *ip) {
   char verb[12] = "", tok[16] = "", flag[4] = "";
   float sl = 0;
   unsigned long seq = 0;
   int n = sscanf(body, "%11s %15s %f %lu %3s", verb, tok, &sl, &seq, flag);
-  if (n < 2) return "refused: usage arm|beat|disarm|stop|brake <page token> [slider -1..1] [seq]\n";
+  if (n < 2) return "refused: usage arm|beat|disarm|stop|brake|measure|mbeat <page token> [slider -1..1] [seq]\n";
   uint32_t t = strtoul(tok, nullptr, 16);
   if (sl > 1) sl = 1;
   if (sl < -1) sl = -1;
   uint32_t now = millis();
   char r[160], why[128];
-  if (!strcmp(verb, "beat")) {
+  bool armedBrake = !strcmp(verb, "brake") && wdMode == WD_PAGE && t == wdToken;   // Task 74: the press, from the armed page
+  if (!strcmp(verb, "beat") || armedBrake) {
     bool mine = wdMode == WD_PAGE && t == wdToken;
     bool fresh = mine && n >= 4 && seq > wdSeq;
+    bool brk = armedBrake || strchr(flag, 'b') != nullptr;
     if (lpdOn) snprintf(gWebNote, sizeof gWebNote, "heartbeat %s, %lu ms since the last one counted",
                         fresh ? "counted" : mine ? "late (not counted)" : "not counted", (unsigned long)(now - wdBeatMs));   // trace
     String out;
-    if (fresh) { wdGapAdd(now - wdBeatMs); wdSeq = seq; wdBeatMs = now; wdSlider = sl; wdBeats++; out = "ok\n"; }
+    if (fresh) { wdGapAdd(now - wdBeatMs); wdSeq = seq; wdBeatMs = now; wdSlider = sl; wdBeats++; wdBrkSet(brk, now); out = armedBrake ? "braking (held)\n" : "ok\n"; }
     else if (mine) { wdLate++; out = "late\n"; }
     else { snprintf(r, sizeof r, "not armed: %s\n", wdWhy); out = r; }
-    if (flag[0] == 's') statusCompact(out);
+    if (strchr(flag, 's')) statusCompact(out);
     return out;
   }
-  if (!strcmp(verb, "stop")) { wdStopNow("STOP on the page"); return "stopped\n"; }
+  if (!strcmp(verb, "measure") || !strcmp(verb, "mbeat")) return mmWebCmd(verb, t, seq, n, flag, ip);   // v2.11: motor measure
+  if (!strcmp(verb, "stop")) { if (mmOn) stopNow("STOP on the page"); wdStopNow("STOP on the page"); return "stopped\n"; }
   if (!strcmp(verb, "brake")) { wdBrakeNow("BRAKE on the page"); return inMode ? "refused: serial mode only\n" : "braking\n"; }
   if (!strcmp(verb, "disarm")) {
-    if (wdMode == WD_PAGE && t == wdToken) wdGentle("ARM switched off on the page", now);
+    if (wdMode == WD_PAGE && t == wdToken) {
+      if (wdBrkHeld) wdStopNow("ARM switched off on the page (BRAKE held)");   // Task 74: the brake stays on, per brake_mode
+      else wdGentle("ARM switched off on the page", now);
+    }
     return "disarmed\n";
   }
   if (strcmp(verb, "arm")) return "refused: usage arm|beat|disarm|stop|brake <page token> [slider -1..1]\n";
@@ -471,33 +670,30 @@ static String wdCmd(const char *body, const char *ip) {
   driveCfgFromCfg();
   if (brakeOn && !driveBrakeOwned) { snprintf(r, sizeof r, "refused: the brake is on from USB (brake off first)\n"); return r; }
   wdQuietReset();
-  wdArmed = true; wdMode = WD_PAGE; wdToken = t; wdBeatMs = now; wdArmMs = now; wdSlider = 0; wdBeats = 0; wdLate = 0;
+  wdArmed = true; wdMode = WD_PAGE; wdToken = t; wdBeatMs = now; wdArmMs = now; wdSlider = 0; wdBeats = 0; wdLate = 0; wdBrkHeld = false;
   wdSeq = n >= 4 ? seq : 0;                  // heartbeats sent before this arm are older
   wdGapReset();
   snprintf(wdBy, sizeof wdBy, "%s", ip);
   snprintf(wdWhy, sizeof wdWhy, "armed by %s", ip);
   webAct();
-  Serial.printf("# drive (page): ARMED by %s: top speed %.2f turns/s (drive_max %.2f, speed_max %.2f), ramps up %.2f down %.2f, reverse %s, "
-                "brake_mode %s; heartbeat needed every %lu ms | t=%lu ms\n", ip, wdTop(), cfg.drive_max, cfg.speed_max, cfg.ramp_up,
-                cfg.ramp_down, cfg.reverse == 0 ? "ramp" : cfg.reverse == 1 ? "brake" : "immediate", BRAKE_WORDS[cfg.brake_mode],
+  Serial.printf("# drive (page): ARMED by %s: top speed %.2f turns/s (drive_max %.2f, speed_max %.2f), ramps up %.2f down %.2f turns/s per s, reverse %s, "
+                "brake_mode %s; heartbeat needed every %lu ms | t=%lu ms\n", ip, wdTop(), cfg.drive_max, cfg.speed_max, drive.cfg.rampUp,
+                drive.cfg.rampDown, cfg.reverse == 0 ? "ramp" : cfg.reverse == 1 ? "brake" : "immediate", BRAKE_WORDS[cfg.brake_mode],
                 (unsigned long)WD_BEAT_MS, (unsigned long)now);
   return "armed\n";
 }
 
 // the input the drive control sees from the page (serial mode, page drive in hand)
 static DriveIn wdInput(uint32_t now) {
-  DriveIn in;
-  in.valid = true; in.why = "";
   if (wdMode == WD_PAGE && now - wdBeatMs > WD_BEAT_MS) {
-    char b[80];
-    snprintf(b, sizeof b, "no heartbeat from the page for %lu ms", (unsigned long)(now - wdBeatMs));
-    wdGentle(b, wdBeatMs);
+    char b[96];
+    snprintf(b, sizeof b, "no heartbeat from the page for %lu ms%s", (unsigned long)(now - wdBeatMs), wdBrkHeld ? " (BRAKE held)" : "");
+    if (wdBrkHeld) wdStopNow(b);             // Task 74: the brake was on: stay at duty 0, the brake per brake_mode
+    else wdGentle(b, wdBeatMs);
   }
   float fwd = cfg.fwd_dir == 0 ? -1.0f : 1.0f;
-  in.enable = wdMode == WD_PAGE || (wdMode == WD_ZERO && !wdZeroBraked);
-  in.cmd = (wdMode == WD_PAGE && cfg.speed_max > 0) ? wdSlider * wdTop() / cfg.speed_max * fwd : 0;
-  in.brakeReq = wdMode == WD_BRAKE;
-  return in;
+  float cmd = cfg.speed_max > 0 ? wdSlider * wdTop() / cfg.speed_max * fwd : 0;
+  return driveInPage(wdMode == WD_PAGE, wdMode == WD_ZERO && !wdZeroBraked, cmd, wdBrkHeld, wdMode == WD_BRAKE);   // Task 74
 }
 // after the drive control's step: when is the page drive done
 static void wdAfter(uint32_t now) {
@@ -539,9 +735,9 @@ static void wdAfter(uint32_t now) {
   }
 }
 static void wdPrint() {
-  OUT.printf("# drive (page): %s | %s | slider %+.2f of %.2f turns/s | heartbeats %lu (late, ignored: %lu), last %ld ms ago | last stop after heartbeat loss %ld ms | phase %s\n",
+  OUT.printf("# drive (page): %s | %s | slider %+.2f of %.2f turns/s | heartbeats %lu (late, ignored: %lu), last %ld ms ago | last stop after heartbeat loss %ld ms | phase %s | BRAKE %s (brake_release %s)\n",
              WD_NAMES[wdMode], wdWhy, wdSlider, wdTop(), (unsigned long)wdBeats, (unsigned long)wdLate, wdMode == WD_PAGE ? (long)(millis() - wdBeatMs) : -1L,
-             wdLastStopMs, drive.phName());
+             wdLastStopMs, drive.phName(), wdBrkHeld ? "held" : "not held", cfg.brake_release ? "neutral" : "resume");
   OUT.printf("# drive (page) heartbeat gaps since the last arm: %lu, median <= %lu ms, p99 <= %lu ms, worst %lu ms (gap from the arm to the first one included)\n",
              (unsigned long)wdGapN, (unsigned long)wdGapPct(0.5f), (unsigned long)wdGapPct(0.99f), (unsigned long)wdGapMax);
 }
@@ -560,6 +756,7 @@ static void vstatCmd(const char *a) {
 static void v2Loop(uint32_t now) {
   if (inMode == 2 || genMode) ibusPump();
   v2WifiLoop(now);
+  chanLine(now);                                       // v2.11
   static uint32_t nextUs = 0, lastUs = 0;
   uint32_t nowUs = (uint32_t)esp_timer_get_time();
   if ((int32_t)(nowUs - nextUs) < 0) return;
@@ -584,9 +781,15 @@ static void v2Loop(uint32_t now) {
   if (faultWhy[0]) { in.valid = false; snprintf(inWhy, sizeof inWhy, "loop fault latched: %s", faultWhy); in.why = inWhy; }
 
   DriveOut o = drive.step(in, lpVm / cpr, dt, millis());
+  if (inMode == 2) ho.afterStep(drive.armed);           // v2.11: a v while stopped does not carry over
+  if (inMode == 0) {                                    // Task 73: armed, the slider brought the target to zero: that is the stop
+    if (wdMode == WD_PAGE && wdPrevVt != 0 && drive.vt == 0 && !wdBrkHeld && drive.armed) wdBrkMark("the target reached zero (slider at 0)");
+    wdPrevVt = wdMode == WD_PAGE ? drive.vt : 0;
+  }
   if (drive.armed) snprintf(inNow, sizeof inNow, "-");
-  else snprintf(inNow, sizeof inNow, "%s", !in.valid ? in.why : !in.enable ? "enable off" : in.brakeReq ? "brake input"
+  else snprintf(inNow, sizeof inNow, "%s", !in.valid ? in.why : !in.enable ? "enable off" : (in.brakeReq || in.brakeIn) ? "brake input"
                 : fabsf(in.cmd) >= DriveCtl::NEUTRAL ? "throttle not at neutral (safe start)" : "arming");
+  if (drive.ph == DriveCtl::BRAKE_HELD) snprintf(inNow, sizeof inNow, "brake input held (armed: drives on when let go)");   // Task 74
   char ev[112];
   if (drive.takeEvent(ev, sizeof ev)) OUT.printf("# drive: %s | t=%lu ms\n", ev, (unsigned long)millis());
 
@@ -594,7 +797,9 @@ static void v2Loop(uint32_t now) {
     if (loopMode != LOOP_OFF) { inputStopping = true; loopEnd("input: brake", false); inputStopping = false; }
     if (!brakeOn) {
       brakeSet(true, "input"); driveBrakeOwned = true;
-      if (inMode == 0 && wdStopAt) Serial.printf("# drive (page): brake ON %lu ms after the stop | t=%lu ms\n", (unsigned long)(millis() - wdStopAt), (unsigned long)millis());   // Task 61
+      if (inMode == 0 && wdBrkRef) Serial.printf("# drive (page): brake ON %lu ms after %s | t=%lu ms\n", (unsigned long)(millis() - wdBrkRef), wdBrkWhat, (unsigned long)millis());   // Task 61; Task 73: from this stop
+      else if (inMode == 0) Serial.printf("# drive (page): brake ON | t=%lu ms\n", (unsigned long)millis());
+      wdBrkRef = 0;
     }
   } else if (brakeOn && driveBrakeOwned) { brakeSet(false, "input"); driveBrakeOwned = false; }
 
@@ -612,4 +817,15 @@ static void v2Loop(uint32_t now) {
     inputStopping = true; loopEnd("input stop", false); inputStopping = false;
   }
   if (inMode == 0) wdAfter(millis());
+}
+
+// Task 82: the stop log (src/nodeiface.h) sees an armed pot, radio or page drive as driving, and the drive's own reason
+// when it disarms (input lost, enable off, a brake input, settings changed, setup mode, the page's STOP, ARM off or
+// a lost heartbeat). The first reason noted in an episode wins, so a stop that came from USB (x, a fault) keeps its code.
+static bool v2DriveHolds() { return inMode ? drive.armed : wdArmed; }
+static void v2DisarmCheck() {
+  static bool was = false;
+  bool now = v2DriveHolds();
+  if (was && !now) stops.note(stopCodeFor(inMode ? drive.disarmWhy : wdWhy));
+  was = now;
 }

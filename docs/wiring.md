@@ -7,8 +7,9 @@ Parts are listed in [bom.md](bom.md). The order of work is in [build-guide.md](b
 
 **What is proven and what is not.** The circuit was proven on a solderless breadboard: board 2 (an ESP32-S3
 SuperMini) drove the real wheel through the SN74AHCT125N buffer, with speed, direction and brake, on 38 V and 53 V
-packs. The printed circuit board (v1D, ordered) has not been assembled or powered yet. The 5 V buck has not been used
-yet: in every test so far the ESP32 ran from a PC's USB port.
+packs. The same breadboard node, with firmware v2.12b-t91, has since driven the real wheel from a FlySky radio
+receiver on GPIO13 (see [radio.md](radio.md)). The printed circuit board (v1D, ordered) has not been assembled or
+powered yet. The 5 V buck has not been used yet: in every test so far the ESP32 ran from a PC's USB port.
 
 ![Node board v1E, parts side](../media/node-board-v1E-pcb.png)
 
@@ -23,7 +24,8 @@ source).
 - Controller's 5V terminal to JRIO pin 1. This feeds the buffer chip U1 only.
 - ESP32 pins 6, 7 and 8 through U1 to JRIO pins 4, 5 and 6, and on to the controller's 0-5V, DIR and BRAKE.
 - Two grounds, JRIO pins 2 and 3, to the controller's GND.
-- Sensor A to JA, sensor B to JB.
+- Sensor A to JA, sensor B to JB. On our leads: green = 3.3 V, black = ground, **red = signal (not power)**.
+- Radio receiver (optional, iBUS mode) to JS. On a machine with several nodes, its 5 V comes from one node only.
 - Motor phases to the controller's MA, MB, MC. Motor hall lead to the controller's hall plug. The node does not read
   the halls: the controller needs them to run the motor, and the encoder does the counting.
 
@@ -40,21 +42,22 @@ module (every pin also appears there, see below).
 | 7 | U1 pin 5, out on U1 pin 6 to JRIO 5 (DIR) | Direction | High = forward (F), low = reverse (R). Driven high at boot. R2 (10 kΩ) pulls U1's input low. |
 | 8 | U1 pin 9, out on U1 pin 8 to JRIO 6 (BRK) | Brake | High = brake on. Driven low (brake off) at boot. R3 (10 kΩ) pulls U1's input low. |
 | 2 | JT pin 2 (TEMP), R6 | Reserved for a DS18B20 temperature sensor (no firmware yet) | In **pot mode** it is the speed knob's wiper (analog input, internal pull-down, so a broken wiper reads zero). |
-| 9 | JCAN pin 3 | CAN TX (no CAN firmware yet) | In **pot mode**: enable switch to ground (closed = enabled). |
+| 9 | JCAN pin 3 | CAN TX (no CAN firmware yet) | Up to firmware v2.10 pot mode read its enable switch here; from v2.11 it is on GPIO1. |
 | 10 | JCAN pin 4 | CAN RX (no CAN firmware yet) | |
 | 11 | JX pin 4 (SDA) | Reserved for I2C | In **pot mode**: forward/reverse switch to ground (closed = reverse). |
 | 12 | JX pin 3 (SCL) | Reserved for I2C | In **pot mode**: brake button, normally closed to ground (open or a broken wire = brake). |
-| 13 | JS pin 1 (SERVO) | Reserved for a servo (no firmware yet) | In **iBUS mode**: iBUS receive from a FlySky receiver, 115200 baud, internal pull-up. |
-| 1 | breakout row only | Free | Can read analog voltages. |
+| 13 | JS pin 1 (SERVO) | Reserved for a servo (no firmware yet) | In **iBUS mode**: i-BUS receive from a FlySky receiver, 115200 baud, internal pull-up. Tested with an FS-A8S on the breadboard node. See [radio.md](radio.md). |
+| 1 | BL pin 3 (breakout row only) | Free | Can read analog voltages. In **pot mode** (firmware v2.11 and later): enable switch to ground (closed = enabled). |
 | 3 | breakout row only | Free | A boot strapping pin: left free on purpose. |
 | TX, RX | breakout row only | Free | The serial port 0 pins, as printed on the module. |
-| 0 | BOOT button on the module | Hold about 3 s (wheel stopped) to turn Wi-Fi setup mode on or off | |
+| 0 | BOOT button on the module | Hold about 3 s (wheel stopped) to turn Wi-Fi setup mode on or off. Hold on to 10 s to put the setup password back to its default. | |
 | 48 | RGB LED on the module | Blinks while setup mode is on; white for 10 s on "identify" | |
 | USB | USB-C socket | Serial commands (115200 baud), flashing, and 5 V in | Native USB on the chip. |
 
-The pot, switch and iBUS assignments come from the firmware (`v2_input.ino`). They share pins with the CAN, I2C, TEMP
-and SERVO headers, so a node in pot mode cannot use those headers for their first job. Pot mode, the switches and iBUS
-have only been tested with injected inputs on a bare board, not with a real knob, switch or receiver.
+The pot, switch and iBUS assignments come from the firmware (`v2_input.ino`). They share pins with the I2C, TEMP
+and SERVO headers, so a node in pot mode cannot use those headers for their first job. iBUS mode has been tested with
+real receivers (an FS-iA6B, then the FS-A8S) on the breadboard node and its real wheel. Pot mode and its switches
+have only been tested with injected inputs on a bare board, not with a real knob or switch.
 
 ## Connectors on the v1E board
 
@@ -124,16 +127,34 @@ would be better is not settled.
 
 ## Encoder sensors
 
-Each sensor module has three pins in a row: **OUT, VCC, GND** (VCC in the middle). JA and JB have the same order
-(signal, +3.3 V, GND), so a straight 3-wire lead fits: the XH plug goes on the board, the Dupont socket on the
-sensor's pins. A plug turned the wrong way round swaps OUT and GND; it cannot reverse the supply.
+Each sensor module has three pins in a row: **OUT, VCC, GND** (VCC in the middle). JA and JB have the order signal,
++3.3 V, GND, with pin 1 (signal) at the end nearest the USB edge and pin 3 (GND) at the end farthest from it.
+
+**Our leads, as built.** Each lead has an XH 3-pin plug at the board and three wires, each ending in its own
+single Dupont socket. Across the plug the wires are black, green, red. On every node:
+
+| Wire | Sensor pin | JA / JB pin |
+|---|---|---|
+| Green (middle) | VCC | pin 2, +3.3 V |
+| Black | GND | pin 3, GND |
+| **Red** | **OUT** | pin 1, signal (GPIO4 or GPIO5) |
+
+**Red is not power on these leads. Red is the signal.** Go by the printing on the sensor module (OUT, VCC, GND),
+not by pin position: look-alike modules may differ. Leads from another seller may have other colours: then go by the
+pin numbers above, not the colours.
+
+**Fit the XH headers the right way round.** An XH plug is keyed, so the header decides which wire lands on which
+pin. When you solder JA and JB, turn each header so that the plug's **black wire lands on pin 3** (GND, the end
+farthest from the USB edge) and red on pin 1. Before first power, check with a meter, one reading at a time: black
+to GND, green to +3.3 V, red to the GPIO pad. (Neither header has been fitted to a board by us yet.)
 
 - The sensors run from the board's 3.3 V.
 - Sensor A is the upper one in the holder (nearer the mount's base plate). Sensor B is the lower one.
 - On our modules the small red LED is on when the beam is clear and goes dark when a bar blocks it.
 - Turning the wheel clockwise, seen from the wheel's outer face, counts up. The controller's forward (DIR high)
   counts down.
-- The leads have not been fit-checked yet. Once the order is checked, glue the Dupont socket on the sensor pins.
+- One wheel has its leads fitted this way, as the pattern for the rest. Once a lead is checked, glue the Dupont
+  sockets on the sensor pins.
 - Do not modify the module beyond bending its pins upright with pliers (away from the towers). A failed sensor
   should be a bolt-on swap.
 
@@ -144,7 +165,8 @@ gets its own 5 V buck converter.
 
 - **Buck:** an XL7015 module (up to 80 V in). **Set its output to 5.0 V with a meter before it is connected to
   anything**, then lock the trimmer. Feed its input with a short pair of wires (ferrules) from the controller's VCC
-  and GND power terminals, after the fuse. Its output goes to JP (5V IN): pin 1 +5 V, pin 2 GND.
+  and GND power terminals, after the fuse. Its output goes to JP (5V IN): pin 1 +5 V, pin 2 GND. Use a 2-pin lead
+  (see [bom.md](bom.md)): red to JP pin 1, the pin nearest the USB edge.
 - **D2** (1N5819) joins JP's 5 V to the ESP32's 5 V pin. It stops the buck and a USB cable from feeding each other
   when both are connected.
 - **D1** (1N5819) joins the controller's 5 V (JRIO 1) to the ESP32's 5 V pin. Our sources disagree on fitting it.
@@ -152,24 +174,43 @@ gets its own 5 V buck converter.
   said leave D1 out unless a measurement shows the controller's 5 V can carry the ESP32. With D1 fitted, the ESP32
   can draw from the controller whenever the controller's 5 V is the higher of the two. We have not measured this.
   Until we have, our advice is: leave D1 out and power the ESP32 from the buck (or USB on the bench).
-- **JS pin 2** (servo +5 V) comes straight from JP. A servo's stall current comes out of the buck: size it for that.
-  On v1D the router made this track 0.4 mm wide (about 1 A). For a big servo, wire its power separately.
+- **JS pin 2** (servo +5 V) comes straight from JP, and only from JP. With the node on USB alone it has no 5 V. A
+  servo's stall current comes out of the buck: size it for that. On v1D the router made this track 0.4 mm wide (about
+  1 A). For a big servo, wire its power separately. A radio receiver on JS takes its power from here too.
 - **ESP32 battery pads:** the SuperMini has B+ and B- pads on its back, probably for a single-cell charger. Do not
   connect a cell there while 5 V comes from the board.
-- **Fuse:** in the battery positive lead, before anything else. We used a 15 A fuse for the 53 V tests. The rating
-  for a working machine is not decided.
+- **Fuse:** in the battery positive lead, before anything else: one fuse per pack. We used a 15 A fuse for the 53 V
+  tests. The rating for a working machine is not decided.
+
+## Two packs on one machine
+
+A first four-wheel skid-steer robot is planned with two hoverboard packs: one feeds the front pair of nodes, the
+other the rear pair, each through its own BMS and fuse. These are the rules we have agreed. The machine is not built
+yet, so none of this is tested.
+
+- **Bond the two packs' negatives together** with a wire of the same gauge as the battery leads. Keep the positives
+  separate.
+- Without that bond, the only ground between the two halves of the machine would be the signal wiring: the radio
+  harness, the USB cables to a PC, later CAN. Those thin wires would then carry motor return current. A signal wire
+  must never be the only ground between two packs.
+- One inline fuse per pack, in its positive lead.
+- Each node's buck is fed from its own controller's power terminals, after the fuse.
+- One radio receiver for the whole machine, its 5 V from one node only (below, and [radio.md](radio.md)).
+
+A single larger pack feeding all four nodes needs no bond. It still needs its fuse.
 
 ## Optional inputs: speed knob, switches, iBUS receiver
 
-Only for pot mode or iBUS mode (set in the firmware's settings). All of this is tested with injected signals only.
+Only for pot mode or iBUS mode (set in the firmware's settings). The knob and switches are tested with injected
+signals only. The receiver is tested on the breadboard node, not yet on a soldered board.
 
 | Input | Where on the board | Notes |
 |---|---|---|
 | Speed knob (pot) | JT: pin 1 GND and pin 3 +3.3 V to the pot's ends, pin 2 (GPIO2) to the wiper | **Leave R6 out.** R6 pulls GPIO2 up, so a broken wiper would read full speed instead of zero. |
 | Forward/reverse switch | JX pin 4 (GPIO11) to JX pin 2 (GND) | Closed = reverse. |
 | Brake button | JX pin 3 (GPIO12) to JX pin 2 (GND) | Must be **normally closed**: pressing it opens the circuit and brakes. |
-| Enable switch | JCAN pin 3 (GPIO9) to JCAN pin 2 (GND) | Closed = enabled. |
-| FlySky iBUS receiver | JS pin 1 (GPIO13) to the receiver's iBUS output; GND to JS pin 3 | **Measure the receiver's iBUS output voltage before connecting.** The ESP32 takes 3.3 V at most. Not yet done by us. |
+| Enable switch | GPIO1 (BL pin 3, breakout row: fit BL or solder a wire) to GND (BR pin 2 or JX pin 2) | Closed = enabled. Firmware v2.11 and later. Up to v2.10 it was JCAN pin 3 (GPIO9). |
+| FlySky FS-A8S receiver | White (i-BUS) to JS pin 1 (GPIO13), red to JS pin 2 (+5 V), black to JS pin 3 (GND). Yellow (PPM) not used. | **Measure the receiver's i-BUS output before connecting:** the ESP32 takes 3.3 V at most. Ours measured 3.3 V. JS pin 2 is fed from JP only. **On a machine with several nodes, the receiver's 5 V comes from one node only: never join the JS pin 2 of two nodes.** Binding, switches and measured behaviour: [radio.md](radio.md). |
 
 ## Assembly rules for v1D and v1E
 
@@ -215,7 +256,9 @@ end beeps to JRIO pin 1; D2's other end beeps to JP pin 1.
 
 **C1.** 100 nF, no polarity, beside U1 on the right.
 
-**Connectors.** JA and JB are XH headers (2.50 mm). JRIO takes the 3.81 mm pluggable block. JRIOB is an optional
+**Connectors.** JA and JB are XH headers (2.50 mm). Turn each so that the sensor lead's black wire lands on pin 3,
+the end farthest from the USB edge (see [Encoder sensors](#encoder-sensors)), and check with a meter before first
+power. JRIO takes the 3.81 mm pluggable block. JRIOB is an optional
 2.54 mm row with the same six signals. Neither the XH headers nor the pluggable block have been test-fitted in the
 holes yet.
 

@@ -13,13 +13,16 @@ done by us. Those are marked **not yet done by us**, with our plan. In short:
 | Sensor holder v4 on a welded steel mount | Setting and using the 5 V buck |
 | Steel mount cut on a plasma table and welded (version v2; v2.1 cut and one welded) | Stacking the node board on the controller (sleeves and shims not designed) |
 | The node circuit on a solderless breadboard driving the real wheel: speed, direction, brake | Fitting and testing the light shield |
-| Speed loop on the real wheel with firmware node-test v1.6, 38 V and 53 V packs, no load and hand drag | Firmware v2 on a real motor (v2 is proven only against a simulated wheel) |
-| | Load, current and heat ratings; a static load test of the mount |
+| Speed loop on the real wheel with firmware node-test v1.6, 38 V and 53 V packs, no load and hand drag | Load, current and heat ratings; a static load test of the mount |
+| Firmware v2 (now v2.12b-t91) on the breadboard node with the real wheel: USB, setup page and radio | A radio receiver on a soldered board; one receiver feeding several nodes |
+| Driving from an FS-i6X transmitter through an FS-A8S receiver; it stops the wheel about 0.7 s after the transmitter dies | Running drum variant B on a node; the cone washers in use |
+| Drum variant B (for a 115 mm cover-screw circle) printed and fitted to a motor | |
 
 Everything was built around **one** motor. Hoverboard motors differ between makers. Measure yours (step 0) before
 you cut steel.
 
-**Safety.** A hub motor on a 48 V pack is strong and fast: 14.88 turns per second with no load on 53 V. Keep the
+**Safety.** A hub motor on a 48 V pack is strong and fast: 16 turns per second (about 30 km/h at the tyre) took
+83 to 87 % of full power with no load, so about 19 turns per second is possible. Keep the
 wheel off the ground until step 10 is done, have a fuse in the battery lead, and keep the battery plug within reach:
 pulling it is the stop. Read [wiring.md](wiring.md) before connecting anything.
 
@@ -31,12 +34,16 @@ Parts: [bom.md](bom.md). Why things are the way they are: [design-notes.md](desi
 
 Our motor, for comparison:
 - Axle 15.95 mm across, with a flat on one side about 43.5 mm long. The flat stops about 2 mm short of the axle tip.
-- Six countersunk cover screws on a 118 mm circle, about M4 x 10 (not checked with a thread gauge).
+- Six countersunk cover screws on a 118 mm circle, about M4 x 10 (not checked with a thread gauge). Most of our
+  other motors have them on a 115 mm circle: that needs drum variant B. To measure yours, see
+  [../printed/README.md](../printed/README.md#which-drum-a-or-b).
 - Tire 173.5 mm across, 545 mm round (by tape).
 - One stiff cable, about 6 mm, comes out of the axle tip: three phase wires and the hall wires.
 
 If yours differ, change the numbers in the Fusion scripts in [../cad/](../cad/) and make new parts. The drum and the
-holder depend on the cover screws and the cover; the mount depends on the axle and its flat.
+holder depend on the cover screws and the cover; the mount depends on the axle and its flat. For a drum with another
+screw circle there is also a script that needs no Fusion, `make_drum_v3b_mesh.py` (see
+[../printed/README.md](../printed/README.md#making-a-drum-for-another-screw-circle)).
 
 Tools we used: a 3D printer with a 0.4 mm nozzle, a CNC plasma table, a welder, a rivnut tool, a soldering iron,
 a multimeter, a PC with the Arduino tools and esptool.
@@ -48,7 +55,9 @@ bottom layers, no supports.
 
 | Part | File | Material | Our settings | Time, weight | Status |
 |---|---|---|---|---|---|
-| Encoder drum, hub v3b | [hb-drum-v3b-r42-bar68.stl](../printed/hb-drum-v3b-r42-bar68.stl) | Black PETG | 228 °C nozzle, 80 °C bed, 15 % infill, no brim, retraction 0.4 mm. Base on the bed, skirt up. | 1 h 21 min, 9.4 g | Proven |
+| Encoder drum, hub v3b, variant A (118 mm screw circle) | [hb-drum-v3b-r42-bar68.stl](../printed/hb-drum-v3b-r42-bar68.stl) | Black PETG | 228 °C nozzle, 80 °C bed, 15 % infill, no brim, retraction 0.4 mm. Base on the bed, skirt up. | 1 h 21 min, 9.4 g | Proven |
+| Encoder drum, hub v3b, variant B (115 mm screw circle), instead of A | [hb-drum-v3b-r42-bar68-bc115.stl](../printed/hb-drum-v3b-r42-bar68-bc115.stl) | Black PETG | On another printer: 230 °C nozzle, 75 °C bed, 15 % infill, no brim, retraction 2.5 mm. Base on the bed. | about 1 h 24 min, 9.3 g | Printed and fits. Not yet run on a node. |
+| Cone washers, 3 per drum | [hb-drum-cone-washer-v1.stl](../printed/hb-drum-cone-washer-v1.stl) | Black PETG | 230 °C nozzle, 75 °C bed, solid; 8 at once. Big face on the bed. | about 3.5 min, 0.3 g for 8 | Printed. Not yet confirmed in use. |
 | Sensor holder v4 and nut bar | [hb-sensor-holder-v4.stl](../printed/hb-sensor-holder-v4.stl) | Ours: brown PLA+ | 220 °C nozzle, 65 °C bed, 40 % infill, no brim | 42 min, 5.6 g | In use. A PETG holder is not yet done by us. |
 | Light shield v1 | [hb-light-shield-v1.stl](../printed/hb-light-shield-v1.stl) | Black PETG | As the drum. Prints roof down. | 17 min, 2.7 g | Printed, **not yet fitted or tested** |
 | Weld jig v1 (block and pin) | [hb-weld-jig-v1.stl](../mount/hb-weld-jig-v1.stl) | Black PETG | 235 °C nozzle, 80 °C bed, 15 % infill, brim | 2 h 12 min, 27.7 g | Used once (one v2.1 mount) |
@@ -63,7 +72,10 @@ Notes on the drum:
 - **Print one drum at a time.** PETG leaves strings when the nozzle travels between parts, and they land in the
   slots.
 - **Clean the strings out of the slots gently.** Our first black drum was printed at 235 °C. It strung, and one bar
-  broke while we cleaned it: that drum counts 320 per turn, not 328. The reprint at 228 °C counts 328.
+  broke while we cleaned it: that drum counts 320 per turn, not 328. The reprint at 228 °C counts 328. Our variant B
+  drum, at 230 °C on another printer, strung too; we cleared it slot by slot with a small screwdriver. Retraction and
+  travel settings for a string-free drum are not worked out yet: see
+  [../printed/README.md](../printed/README.md#print-settings).
 - The sensor holder was printed in PLA+ while we proved the geometry. PLA softens at about 55 to 60 °C, which is too
   low for a part near a warm motor or in the sun. For a machine, print it in PETG with the drum's settings (not yet
   done by us).
@@ -143,11 +155,14 @@ Then:
 
 ![Sensor holder v4, seen from the end](../media/sensor-holder-v4-end-view.png)
 
-**The drum.**
+**The drum.** Variant A for a 118 mm cover-screw circle, variant B for 115 mm
+([which one](../printed/README.md#which-drum-a-or-b)).
 1. Take out three alternate cover screws. Leave the other three alone: they stay metal to metal.
-2. Put the drum's three pads over those holes, skirt away from the motor, and refit the same three screws.
-3. The screw heads now seat in the PETG, and the cover's own countersinks under the pads are empty. PETG under a
-   screw head can creep. Check these three screws for tightness from time to time.
+2. Put a cone washer, cone down, into each of those three empty countersinks in the cover.
+3. Put the drum's three pads over those holes, skirt away from the motor, and refit the same three screws.
+4. The screw heads now seat in the PETG. Without the cone washers the pads pucker down into the cover's countersinks
+   as the screws tighten; the washers are there to stop that (printed, not yet confirmed in use). PETG under a screw
+   head can creep. Check these three screws for tightness from time to time.
 
 **The sensors in the holder.**
 1. Bend each sensor's three pins upright, away from the towers, with pliers (or leave them and use the lead's socket).
@@ -264,10 +279,17 @@ Follow [wiring.md](wiring.md). With the battery unplugged throughout:
 1. Motor phases into MA, MB, MC and the hall lead into the controller's hall plug.
 2. Six wires from JRIO to the controller's control block: 5V, GND, GND, 0-5V, DIR, BRAKE. Nothing on STOP.
 3. Controller's blue trimpot fully anticlockwise. J1 left open.
-4. Sensors: A to JA, B to JB.
-5. Buck output to JP, buck input to the controller's power terminals (once step 6 is done).
+4. Sensors: A to JA, B to JB. On our leads **green = 3.3 V to VCC, black = ground to GND, red = signal to OUT.
+   Red is not power.** Go by the printing on the sensor module. JA and JB must have been fitted so the black wire
+   lands on pin 3, the end farthest from the USB edge: check with a meter before first power (see
+   [wiring.md](wiring.md#encoder-sensors)).
+5. Buck output to JP (red to pin 1), buck input to the controller's power terminals (once step 6 is done).
 6. Fuse holder in the battery positive lead. Check polarity at the controller end before the battery is ever
-   plugged in.
+   plugged in. On a machine with two packs, one fuse per pack and the two negatives bonded
+   ([wiring.md](wiring.md#two-packs-on-one-machine)).
+7. Radio receiver, if the node will be driven by radio: FS-A8S white to JS pin 1, red to JS pin 2, black to JS pin 3,
+   yellow not connected. Meter the white wire first: 3.3 V at most. On a machine with several nodes, only one node
+   powers the receiver. See [radio.md](radio.md).
 
 ## 9. Flash the firmware
 
@@ -306,15 +328,15 @@ If you change the setup page (`web/page.html`), rebuild its compressed copy with
 compiling.
 
 **First boot.** The node writes a settings file with safe defaults: control mode serial, duty cap 13 %, gains "set C",
-Wi-Fi off. It makes its own random setup password, which is shown only on the USB serial line when setup mode starts.
-Open a serial monitor at 115200 baud. The first line starts `# BOOT node-fw-v2` and reports the speed pin's level
-before setup drove it low, then `LEDC module reset`.
+speed unlock off, Wi-Fi off, setup password `hovernode`. Open a serial monitor at 115200 baud. The first line starts
+`# BOOT node-fw-v2` and reports the speed pin's level before setup drove it low, then `LEDC module reset`. Setting a
+node up (from the setup page alone or over USB), the speed unlock, measure this motor and the control modes are in
+[firmware.md](firmware.md).
 
-**What has run where.** Every run of the real motor in this project was made with our earlier firmware, node-test
-v1.6 ([../firmware/baseline-v1.6/](../firmware/baseline-v1.6/)), on board 2 on the breadboard. Firmware v2 adds the
-settings file, the pot and iBUS modes and the Wi-Fi setup page. In serial mode it answers v1.6's commands the same
-way (we compared every command). But v2 has only been run on board 1, a bare module, against its simulated wheel and
-injected inputs. **v2 has not yet turned a real motor.**
+**What has run where.** Firmware v2 has driven the real wheel on board 2, the breadboard node: from USB, from the
+setup page and from the radio. v2.12b-t91 is the version on it now. It has not yet run on a soldered node board. In
+serial mode v2 answers the commands of our earlier firmware, node-test v1.6
+([../firmware/baseline-v1.6/](../firmware/baseline-v1.6/)), the same way.
 
 ## 10. First run, wheel off the ground
 
@@ -347,7 +369,8 @@ Battery on, plug within reach:
 Things to know:
 - The default gains (set C) were tuned on a pack of about 38 V. On a 48 V LiFePO4 pack load the preset D48
   (`preset load D48`, or on the setup page): set C scaled for about 53 V.
-- The speed loop is limited to 3 turns/s in firmware, and the duty cap comes back at 13 % or less after every start.
+- The speed loop is limited to 3 turns/s in firmware, and the duty cap comes back at 13 % or less after every start,
+  unless the speed unlock is on (see [firmware.md](firmware.md)).
 - The controller locks itself off after about 8 s stalled at a low duty, until the duty returns to 0. The firmware
   works around it, but a wheel held still under power will stutter.
 - The commands `R`, `panic`, `wdt`, `iwdt` and `faulttest` restart or upset the chip on purpose, for tests. Battery
@@ -363,7 +386,8 @@ The node can open its own Wi-Fi network for a settings page. It never joins anot
 - With the wheel stopped, hold the BOOT button about 3 s, or send `wifi on`. The LED blinks slowly while setup mode
   is on and fast while a device is connected.
 - The network name is made from the node's machine name, position and the last four characters of its chip ID. The
-  password is printed on the USB serial line when setup mode starts.
+  password is `hovernode` unless someone has changed it; holding BOOT 10 s puts it back. See
+  [firmware.md](firmware.md).
 - Join that network and open `http://192.168.4.1/`. The page needs nothing from the internet.
 - Setup mode ends after 300 s with no page activity (adjustable), on another long press, on `wifi off`, or with the
   page's End setup mode button.
@@ -371,18 +395,33 @@ The node can open its own Wi-Fi network for a settings page. It never joins anot
   a drive panel. Driving from the page stops the wheel if the page's heartbeat is missing for 500 ms. Its top speed
   is 0.5 turns/s by default.
 
-Proven only against the simulated wheel, from a Windows PC. Known so far:
+Used from a Windows PC's browser. Known so far:
 - About 2 to 3 s after a Windows PC joins, Windows checks for internet, fails, and the browser drops its connections
   for up to about 2 s. Arming the drive in that window gets it stopped. Wait a few seconds after joining.
 - The radio runs at 8.5 dBm: at full power our PC could not hear the board while the motor pins were at their idle
   levels. The cause is not known.
-- A phone as the browser, the range at 8.5 dBm, and a poor link are not tested yet.
+- The page has been used from a PC browser across the room. Its range at 8.5 dBm and a poor link are not measured.
+
+## 12. Drive it by radio (optional)
+
+Wheel off the ground for all of this. Full details in [radio.md](radio.md).
+
+1. Wire the FS-A8S receiver to JS (step 8). Use an FS-A8S, **not an FS-iA6B**: the FS-iA6B keeps sending its last
+   command for ever when the transmitter dies.
+2. Bind it. Its light goes to a slow flash: that is success, even though the transmitter still says "RX binding".
+   Restart the transmitter normally, with every switch up; the receiver's light goes solid.
+3. On the node: `mode ibus`, `ibus_range 7` (the 3-position switch), `side` and `fwd_dir`. Save. End setup mode:
+   while it is on, the radio is ignored.
+4. Switch A (left outer) **down is enabled**. With the right stick at centre the node arms. Try each speed range.
+5. Check the stops: switch A up stops the wheel at once; switching the transmitter off stops it about 0.7 s later.
 
 ## What is still open
 
 - Solder and test the v1D board; the buck; the board stack and its printed sleeves and shims; an enclosure.
 - Fit and test the light shield (torch test without and with it).
-- Firmware v2 on a real motor; a real knob, switches and iBUS receiver.
+- Firmware v2 on a soldered node board; a real knob and switches in pot mode; one radio receiver feeding several
+  nodes.
+- A string-free print setting for the drum; the cone washers in use.
 - A current sensor and a drag rig, for torque, current and heat figures. None exist yet.
 - A static load test of the mount; a second motor model.
 - The reversal overshoot; a hardware fail-safe for the speed line that does not depend on the processor (LK1 is

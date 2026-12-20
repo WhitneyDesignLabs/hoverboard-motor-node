@@ -31,8 +31,9 @@ The board is node board v1E. We ordered v1D, which has the same parts in the sam
 | 1 | LK1 | Jumper cap, 2.54 mm | | not recorded | **Must be fitted on every board.** |
 | 1 | JRIO | Pluggable terminal block, 6-way, 3.81 mm pitch | 15EDG type: straight PCB header plus screw plug | not recorded | Bought. Not yet test-fitted in the board. |
 | 2 | JA, JB | JST-XH header, 3-pin, straight | B3B-XH-A (2.50 mm pitch) | not recorded | Bought. Not yet test-fitted. |
-| 2 | - | XH lead to Dupont female | Pre-crimped, about 15 to 20 cm, 22 AWG. XH plug at the board, Dupont socket on the sensor's pins. | not recorded | Bought. Not yet fit-checked. |
-| 24 pins | BL, BR, JRIOB | Extra 2.54 mm pin header | Optional. Only to break out every ESP32 pin, or to wire the controller with Dupont leads instead of JRIO. | not recorded | Optional. |
+| 2 | - | XH lead to Dupont female | Pre-crimped, about 15 to 20 cm, 22 AWG. XH 3-pin plug at the board, a single Dupont socket on each wire for the sensor's pins. Ours: black, green, red across the plug; green = 3.3 V, black = ground, **red = signal, not power** (see [wiring.md](wiring.md#encoder-sensors)). | not recorded | Bought. Fitted to the sensors on one wheel; not yet plugged into a board. |
+| 1 | JP | Buck-to-board lead, 2-pin | From the buck's output to JP. Either a JST-XH 2-pin plug with its PCB header (B2B-XH-A) fitted in JP's holes instead of the 2 pins (keyed), or a 2-pin Dupont socket on JP's plain pins. Red to JP pin 1 (nearest the USB edge). | not recorded | XH sets ordered. The XH header in JP's holes is not yet test-fitted. Missing from our first list. |
+| 24 pins | BL, BR, JRIOB | Extra 2.54 mm pin header | Optional. To break out every ESP32 pin, or to wire the controller with Dupont leads instead of JRIO. Pot mode's enable switch (firmware v2.11 and later) is on GPIO1, which only BL brings out. | not recorded | Optional. |
 | (1) | on JT | DS18B20 temperature sensor | TO-92 or probe | not recorded | Optional. Not used yet. No firmware for it. |
 
 Not on our board, so not in this list: the CAN transceiver (header JCAN is there; nothing is fitted to it), the
@@ -46,7 +47,9 @@ servo (header JS), the current sensor.
 | 1 | Motor controller | RioRand ZS-X11H, 350 W brushless controller, rated 6 to 60 V | about $17 to $18 (November and December 2026) | Tested on 38 V and 53 V packs. One unit we have is marked "ZS-X11H V2": its holes are not yet checked against ours. |
 | 2 | Encoder sensor | Slotted optocoupler module, 3.3 to 5 V, three pins (OUT, VCC, GND). M3 holes 21.0 mm apart, slot 6.03 mm. The holder is drawn for the DAOKAI module (Amazon B09TK2H9NY). | not recorded | Proven. A look-alike 10-pack (Amazon B0CHDRF497) is bought but **not measured**: check holes 21.0 mm, slot 6.03 mm, tower 8.38 mm before use. |
 | 1 | 5 V supply | XL7015 buck module, up to 80 V in, about 44 x 16 mm | about $1.40 each in a 20-pack, delivery included (December 2026) | Bought. **Not yet used by us.** Set it to 5.0 V before connecting anything. |
-| 1 | Encoder drum, hub v3b | [../printed/hb-drum-v3b-r42-bar68.stl](../printed/hb-drum-v3b-r42-bar68.stl), black PETG, about 9.4 g | filament, not priced | Proven: counts 328 per turn. |
+| 1 | Encoder drum, hub v3b, **variant A** (cover screws on a 118 mm circle) | [../printed/hb-drum-v3b-r42-bar68.stl](../printed/hb-drum-v3b-r42-bar68.stl), black PETG, about 9.4 g | filament, not priced | Proven: counts 328 per turn, exact up to 16 turns/s. |
+| (1) | Encoder drum, hub v3b, **variant B** (cover screws on a 115 mm circle) | Instead of variant A, for motors with the 115 mm pattern. [../printed/hb-drum-v3b-r42-bar68-bc115.stl](../printed/hb-drum-v3b-r42-bar68-bc115.stl), black PETG, about 9.3 g. Which one a motor needs: [../printed/README.md](../printed/README.md). | filament, not priced | Printed; fits a 115 mm motor. Not yet run on a node. |
+| 3 | Cone washer | [../printed/hb-drum-cone-washer-v1.stl](../printed/hb-drum-cone-washer-v1.stl), black PETG, under each of the drum's three pads. 7.8 mm across, 4.4 mm hole, 1.3 mm tall. | filament, not priced (8 weigh about 0.3 g) | Printed. Not yet confirmed in use. |
 | 1 | Sensor holder v4 and its nut bar | [../printed/hb-sensor-holder-v4.stl](../printed/hb-sensor-holder-v4.stl), about 5.6 g | filament, not priced | In use on our test wheel, printed in brown PLA+. |
 | 1 | Light shield v1 | [../printed/hb-light-shield-v1.stl](../printed/hb-light-shield-v1.stl), black PETG, about 2.7 g | filament, not priced | Printed. **Not yet fitted or tested.** |
 | 1 | Steel mount v2.1 | Five flat parts from 3.2 mm mild steel (ours measured 3.26 mm), about 295 g a set. Plasma G-code in [../mount/](../mount/). | steel, not priced | Cut. Our test wheel runs on v2, the version before v2.1. |
@@ -60,11 +63,23 @@ servo (header JS), the current sensor.
 | 2 | Short M2.5 screw | The two corners with no heatsink thread, into the printed sleeves | not recorded | Length not decided. |
 | 1 set | Printed stack sleeves (18.5 mm) and gap shims (5 mm) | | - | **Not designed yet.** |
 | - | Insulating tape | Under the node board, over the controller's terminal blocks | - | Planned. |
-| 6 | Hook-up wire, about 10 cm | 22 to 24 AWG stranded, JRIO to the controller | not recorded | |
+| 6 | Hook-up wire, about 10 cm | The controller harness: 22 to 24 AWG stranded, JRIO to the controller's control block (5V, GND, GND, 0-5V, DIR, BRAKE). Nothing on STOP. | not recorded | Harness for a board not yet made. |
 | - | Wire ferrules | Controller power and phase terminals | not recorded | |
-| 1 | Inline fuse holder and fuse | In the battery positive lead | not recorded | Rating not decided. We used a 15 A fuse in our 53 V test. |
+| 1 per pack | Inline fuse holder and fuse | In each battery's positive lead, before anything else | not recorded | Rating not decided. We used a 15 A fuse in our 53 V tests. |
 | - | Battery wire | | - | Gauge not recorded. |
+| (1) | Bond wire between two packs | Only on a machine with two packs: joins their negatives. Same gauge as the battery leads. See [wiring.md](wiring.md#two-packs-on-one-machine). | not recorded | Planned. Not yet built. |
 | 1 | Sled layout plate (optional) | [../printed/hb-sled-v1-layout-plate.stl](../printed/hb-sled-v1-layout-plate.stl), about 30 g, plus 2 M5 screws and nuts | filament, not priced | A test plate to zip-tie parts to. Not an enclosure. |
+
+## Radio (one per machine, optional)
+
+Only for driving from a hobby radio (iBUS mode). One receiver serves every node on a machine. Details in
+[radio.md](radio.md).
+
+| Qty | Part | What to buy | Rough price | Status |
+|---|---|---|---|---|
+| 1 | Receiver | **FlySky FS-A8S** (ours is marked V2). Ours came with a 4-wire lead: white i-BUS, red +, black ground (one 3-way Dupont plug), yellow PPM (not used). Supply 4.0 to 8.4 V. | about $17 (December 2026) | Proven on the breadboard node with the real wheel: stops the node about 0.7 s after the transmitter dies. **Do not use the FS-iA6B**: it repeats its last frame for ever with the transmitter off. |
+| 1 | Transmitter | FlySky FS-i6X (what we used). The node uses its right stick, its two left switches (channels 5 and 6) and one 3-position switch (channel 7). | not recorded | In use. |
+| (1) | Signal harness, one receiver to several nodes | Signal to every node; 5 V from one node only; a series resistor per branch (value not yet tested) | - | **Not designed or built yet.** |
 
 Tools and one-off items: the printed weld jig ([../mount/hb-weld-jig-v1.stl](../mount/hb-weld-jig-v1.stl), about
 28 g) or a 16 mm bar; a rivnut tool; a multimeter.

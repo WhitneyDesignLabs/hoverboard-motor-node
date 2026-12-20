@@ -1,6 +1,6 @@
 """Compare v16_commands.py results: v1.6 reference against v2 (Task 58 Stage 2 gate).
 
-    python compare_commands.py <v16.json> <v2.json> [report.md]
+    C:\\Python38\\python.exe compare_commands.py <v16.json> <v2.json> [report.md]
 
 Per command: the reply lines are compared after removing only the fields v2 appends (" in=.. sim=.." on R lines,
 " | in=.. sim=.. wifi=.." on status lines). EXACT = identical text. SHAPE = identical once every number is masked
@@ -10,7 +10,10 @@ import json
 import re
 import sys
 
-SUFFIX = [re.compile(r" \| in=\S+ sim=\d wifi=\S+$"), re.compile(r" in=\S+ sim=\d$")]
+# Task 82 (v2.8): " flt= stop= stops=" after them (R lines) and " | flt= stop= stops=" (status), removed the same way;
+# Task 84 (v2.9): R lines then end in " vt= en= arm= ph= rx= rxsame=", removed with them
+SUFFIX = [re.compile(r" \| in=\S+ sim=\d wifi=\S+( \| flt=\d+ stop=\d+ stops=\d+)?$"),
+          re.compile(r" in=\S+ sim=\d( flt=\d+ stop=\d+ stops=\d+( vt=[-+]\d+\.\d{3} en=\S+ arm=\S+ ph=\S+ rx=\S+ rxsame=\S+)?)?$")]
 NUM = re.compile(r"[-+]?\d+(\.\d+)?")
 
 

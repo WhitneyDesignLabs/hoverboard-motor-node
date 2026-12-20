@@ -6,13 +6,16 @@ Read this first:
 
 - **No torque, current or power figure exists.** We had no current sensor, no clamp meter and no force gauge. Load
   shows only as extra PWM duty and as temperature.
-- **Closed-loop speed is limited to 3 turns/s in firmware.** Faster speeds were run open loop only.
-- **Firmware v2 has never turned a real motor.** Every firmware v2 figure below comes from a bare ESP32-S3 board with
-  nothing wired, driving a model of the wheel in software. Those figures are marked **simulated wheel**.
+- **Two motors.** Sections 1 to 5 used motor A, the first prototype motor. From 2026-12-14 the breadboard node drove
+  motor B, a second salvaged motor that turns about 1.7 times as fast for the same duty. Sections 7 to 13 are motor B.
+  Only motor B has run above 3 turns/s in closed loop (with the speed unlock, firmware v2.11 and later).
+- **Firmware v2 on a real motor since 2026-12-15** (section 7 on). Figures from a bare ESP32-S3 board driving a model
+  of the wheel in software are marked **simulated wheel**.
 - Speeds are wheel turns per second (turns/s). The m/s figures use about 0.54 m of tread per turn (1.85 turns/s
   measured as 1.00 m/s).
-- One wheel turn is 328 encoder counts (82 slots, every edge of both channels).
+- One wheel turn is 328 encoder counts (82 slots, every edge of both channels). Checked by hand on both motors.
 - Every wheel test was done with the wheel off the ground, the mount clamped, unloaded unless a load is described.
+  No node has driven a wheel on the ground.
 
 Firmware is described in [firmware.md](firmware.md). Open problems are in [known-issues.md](known-issues.md).
 
@@ -20,16 +23,20 @@ Firmware is described in [firmware.md](firmware.md). Open problems are in [known
 
 | Item | What it was |
 |---|---|
-| Motor | One salvaged 6.5 in hoverboard hub motor on the steel mount. |
+| Motor A | A salvaged 6.5 in hoverboard hub motor on the steel mount. Every motor test up to 2026-12-07. |
+| Motor B | A second salvaged 6.5 in hub motor, clamped on a bench mount, with drum v3b (variant A, 118 mm screw circle), a RioRand and the breadboard node (board 2). From 2026-12-14. |
 | Controller | RioRand ZS-X11H. Speed into its "0-5V" terminal, plus DIR and BRAKE. STOP not used. |
 | Encoder | Printed drum on the hub, read by two slotted optical sensor modules (3 wires: VCC, GND, OUT; nothing adjustable). Hardware pulse counter (PCNT) in x4 quadrature, plus a software decoder on pin interrupts as a cross-check. |
 | Classic ESP32 bench board | A classic ESP32 (ESP32-D0WD-V3) dev board. Speed signal 0-3.3 V PWM straight into the 0-5V terminal. Used 2026-11-29 to 2026-12-06. |
-| Board 1 | ESP32-S3 SuperMini on its own, nothing wired. Used for the S3 pin tests and for all firmware v2 work. |
-| Board 2 | ESP32-S3 SuperMini on a breadboard with a 74AHCT125 buffer (U1). U1 lifts speed, DIR and BRAKE to 5 V. This is "the breadboard node". Used from 2026-12-06. |
+| Board 1 | ESP32-S3 SuperMini on its own, nothing wired. Used for the S3 pin tests and for firmware v2 work up to 2026-12-10. Later one of the four robot boards. |
+| Board 2 | ESP32-S3 SuperMini on a breadboard with a 74AHCT125 buffer (U1). U1 lifts speed, DIR and BRAKE to 5 V. This is "the breadboard node". Used from 2026-12-06; firmware v2 from 2026-12-15. |
+| Robot boards | Board 1 and three new bare ESP32-S3 SuperMinis, flashed for a four-wheel skid-steer robot. USB only, nothing wired, no motor. |
 | 36 V packs | Two 10-cell hoverboard packs. Pack 1 cut its output under load (see below). Pack 2 read 36.2 V to 39.0 V. "38.5 V" below means pack 2 at 38.4 V to 39.0 V. |
+| Motor B's pack | A 36 V-class pack. Metered 38.48 V and 37 V (2026-12-15) and 40.81 V (2026-12-17); given as about 38 V, not metered, on 2026-12-14; **not metered** on 2026-12-19 or 2026-12-20. |
 | 48 V pack | A 16-cell LiFePO4, 50 Ah bench pack (not a vehicle pack). 53.34 V connected, 52.95 V at the end of the day. |
+| Radio | FlySky FS-i6X transmitter. Receivers: FS-iA6B (2026-12-15 to 2026-12-17), then FS-A8S V2 (from 2026-12-19). iBUS into GPIO13. |
 | Protection | 15 A fuse in the positive lead. The battery plug in reach as the stop. |
-| Instruments | Hand-held multimeter, infrared thermometer. The firmware's own `meas` command for the speed pin (edges in 1 s, share of time high). |
+| Instruments | Hand-held multimeter, infrared thermometer. The firmware's own `meas` command for the speed pin (edges in 1 s, share of time high), its loop log (50 lines a second) and its raw iBUS frame dump (`ibraw`). |
 
 The duty figures of the classic board and of the breadboard node are not the same thing. On the classic board 100 %
 PWM is 3.3 V at the controller. On the breadboard node it is 5 V. One duty percent on board 2 is 1.515 times as
@@ -256,7 +263,8 @@ Set C: kp 2.6, ki 40, kv 9.1, d0 0.95, kb 25, kbe 0.03, stall unlock 1500 ms, ca
   board: 36 %.) Not solved. A first scaled set gave 69 %.
 - `v` 0.5 / 1 / 2 / 3 / 2 / 1 / 0.5 turns/s with the cap at 35 %: every speed held within 1 %, overshoot 10-27 %.
 - `v 0.3` each way held within 0.3 % (with the first scaled set, before set C).
-- The firmware refuses `v` above 3 turns/s, so the loop was never run faster.
+- The firmware of the time refused `v` above 3 turns/s, so motor A's loop was never run faster. (Firmware v2.11 and
+  later allow up to 30 turns/s with the speed unlock; see section 12.)
 
 ### 4.4 Brake (firmware v1.5)
 
@@ -579,15 +587,354 @@ speed 1 turn/s, channel 6):
 with eight characters missing (" enctest"), so the script's own check failed to read it; the counts themselves were
 exact. See [known-issues.md](known-issues.md).
 
+## 7. Motor B on the breadboard node (2026-12-14 and 2026-12-15)
+
+Board 2, motor B, wheel off the ground, mount clamped, fuse in. Pack about 38 V, not metered, on both days. Firmware
+node-test v1.6 on 2026-12-14, then firmware v2.3 on 2026-12-15: the first time firmware v2 turned a real motor.
+
+- **Counts per turn, by hand to a mark** (v2.3): +328, -327, +328, -329, back to the start count; 0 skips.
+
+### 7.1 Open loop, against motor A
+
+Mean speed over the last 2.5 s of 3 s holds, turns/s.
+
+| Duty | Motor B, v1.6, F / R | Motor B, v2.3, F / R | Motor A, 38.5 V |
+|---|---|---|---|
+| 3 % | 0.407 / 0.405 | 0.378 / 0.376 | (line: about 0.23) |
+| 5 % | 0.789 / 0.785 | 0.756 / 0.755 | 0.44 |
+| 8 % | 1.313 / 1.248 | 1.321 / 1.322 | (line: about 0.77) |
+| 13 % | 2.243 / 2.243 | 2.263 / 2.266 | 1.31-1.32 |
+| Line | 60.2 counts/s per 1 % above 0.78 % | 61.8 above 0.99 % / 62.0 above 1.01 % | 35.9 above 0.94 % |
+
+- Motor B's line is about 1.68 times as steep as motor A's: a faster-wound motor, not a counting error (328 per turn
+  checked).
+- Starts at 1.25 % both ways (v1.6). Later, 2 % started it 10 times in 10 and 1.5 % 6 times in 10.
+- The low-duty figures on v2.3 are 4 % to 7 % lower than the day before; we put that down to a lower pack.
+
+### 7.2 Stops, closed loop and reversal, v2.3 against v1.6
+
+| | v2.3 F | v1.6 F | v2.3 R | v1.6 R |
+|---|---|---|---|---|
+| Duty 0 stop from 1 turn/s, ms / counts | 280 / 41 | 168 / 34 | 225 / 39 | 301 / 35 |
+| Brake stop from 1 turn/s | 182 / 33 | 157 / 32 | 168 / 33 | 229 / 37 |
+| Duty 0 stop from 2 turns/s | 458 / 140 | 397 / 143 | not run | not run |
+| Brake stop from 2 turns/s | 213 / 100 | 212 / 97 | not run | not run |
+
+Closed loop on motor A's set C scaled to motor B (kp 1.55, ki 23.8, kv 5.45, d0 0.78), speed held over the last 2 s:
+
+| Target turns/s | v2.3 held | v1.6 held | Duty |
+|---|---|---|---|
+| -0.5 | -0.506 | -0.506 | 3.7 % |
+| -1.0 | -1.009 | -1.011 | 6.3 % |
+| -2.0 | -2.022 | -2.014 | 11.9 % |
+| +0.5 | +0.509 | +0.504 | 3.8 % |
+| +1.0 | +1.016 | +1.006 | 6.3 % |
+| +2.0 | +2.034 | +2.026 | 11.8 % |
+
+- Reversal -1 to +1 turns/s: overshoot 47 % on v2.3, 42 % on v1.6.
+- Every run: no fault, 0 counts lost, 0 skips. **v2.3 matched v1.6 within 1 % in closed loop, brake and reversal.**
+- Twice that morning the wheel did not turn at all up to 8 % until the pack was replugged; see
+  [known-issues.md](known-issues.md). Not reproduced later.
+
+## 8. The setup page on the real wheel
+
+Board 2, motor B, serial mode, the page in a Windows PC's browser. Pack about 38 V (not metered) on 2026-12-15
+except where stated.
+
+| Date, firmware | Check | Result |
+|---|---|---|
+| 2026-12-15, v2.3 | Page with the wheel turned by hand | 3586 page requests served, 0 dropped; the speed and direction followed the wheel |
+| 2026-12-15, v2.3 | STOP / BRAKE from the page | brake on 6 ms after STOP; 5 ms after BRAKE, released after 500 ms |
+| 2026-12-15, v2.3 | PC's Wi-Fi switched off while driving at about half slider (2 runs) | "no heartbeat" at 504 / 506 ms; wheel still 683 / 679 ms after the last heartbeat |
+| 2026-12-15, v2.4, pack 38.48 V | The same, at about +20 % | no heartbeat 503 ms; wheel still 583 ms after the last heartbeat |
+| 2026-12-15, v2.4, pack 38.48 V | End setup mode with the wheel turning | duty 0 at once; brake on 4 ms after; wheel still and access point down at 71 ms |
+| 2026-12-15, v2.5, pack 36-40 V | BRAKE held 3.5 s and 2 s, then let go (`brake_release resume`) | brake on 5 ms after the press, still armed; back to -0.265 turns/s in about 0.3 s, no step |
+| 2026-12-17, v2.7, pack 40.81 V | 12 quick BRAKE taps (74-121 ms, one 452 ms) at -0.25 turns/s | brake on 5-6 ms after every press, armed throughout; taps that resumed from the wheel's speed were back within 5 % in 241 ms on average (204-317), from 0 in 294 ms; every resume overshot to 0.29-0.33 turns/s for about 0.15 s |
+| 2026-12-19, v2.11 | Page from a PC about 3.7 m away | joined, but the page did not load: signal 47 %; pings lost 6 of 10 at 32 bytes, 9 of 10 at 500, 10 of 10 at 1400 bytes |
+| 2026-12-20, v2.11b | Page again, then with the FS-i6X switched on beside the node | loaded and worked both times; the speed-unlock mark came and went with the setting. Why it failed the day before is not known |
+
+## 9. Radio: FS-iA6B (2026-12-15 to 2026-12-17)
+
+FS-i6X transmitter, FS-iA6B receiver, board 2. Kept for the record: **this receiver is not suitable** (see
+[known-issues.md](known-issues.md)).
+
+- 129.4 frames/s (one every 7.73 ms), 0 checksum errors in 60 s.
+- **Transmitter off: the frames never stop.** The receiver holds the last values, seen for 32 s, 173 s, and still
+  the next morning. A failsafe set in the transmitter (channel 5 at -100 %, saved, tried twice) did not change the
+  frames: byte-identical for 16-17 s.
+- Held sticks, transmitter on, 60 s each: longest byte-identical run 1.33 s at half stick, 3.10 s at a quarter,
+  **4.46 s at full stick against its stop**.
+- Frozen-radio rule (v2.6, `ibus_frozen_ms` 3000), simulated wheel: stop 3002, 3002 and 3001 ms after the frames
+  froze. On the real wheel (pack 37 V), transmitter off at 0.61 and 0.70 turns/s: duty 0 at 3000 and 3005 ms, still
+  at 3760 and 3834 ms.
+- Radio drive on the real wheel (v2.6, pack 37 V, top speed 1 turn/s): full stick in the low / middle / high range
+  gave 0.33-0.36 / 0.55-0.68 / 0.92-1.04 turns/s for targets 0.33 / 0.66 / 1.00. Enable off at 1.0 turns/s: duty 0
+  2 ms after the first frame with the switch off, wheel still 838 ms later. Safe start held with the stick forward.
+  One minute of driving: 0 frozen stops.
+
+## 10. Radio: FS-A8S (2026-12-19 and 2026-12-20)
+
+FS-i6X transmitter at its defaults, FS-A8S V2 receiver (white wire, i-BUS, measured 3.3 V), board 2, firmware v2.10b
+unless stated.
+
+### 10.1 On the bench, battery out (simulated wheel)
+
+- Plain i-BUS with no setting needed: **142.9 frames/s**, one every 7.00 ms (5.96-8.03 ms), 0 checksum errors in 60 s.
+  Over 25 minutes the node's parser counted 182,064 good frames, 0 bad, and 13 dropped for a pause inside a frame.
+- Channels 1-13 as on the FS-iA6B. **Channel 14 is signal strength**: 1980-2000 beside the bench; 1000 for the first
+  2.0 s after every link start; still 2000 in the last frame before every loss. The four top bits of every channel
+  word were 0 in every frame.
+- **Transmitter off: the receiver repeats its last frame for 0.50 s (0.497 s measured), then sends nothing.** The node
+  stops 203-204 ms after the last frame (3 of 3): `STOP (no valid iBUS frame for 203 ms)`, `rx=lost`. Switch-off to
+  duty 0 while driving: about 0.7 s (at most 0.78 s).
+- Armed at neutral, transmitter off: a recorded stop (the FS-iA6B gave none).
+- Receiver power pulled and put back: it came back by itself, still bound and on i-BUS.
+- About 2 minutes of driving: 0 false stops; `rx=ok` in all 197 armed status lines.
+
+### 10.2 On the real wheel, motor B (2026-12-19, pack not metered)
+
+Full stick for about 3 s each, status every 0.5 s:
+
+| Range | Target turns/s | Forward | Reverse | FS-iA6B, 2026-12-15 |
+|---|---|---|---|---|
+| Low | 0.330 | 0.33 to 0.35 | 0.33 to 0.35 | 0.33-0.36 |
+| Middle | 0.660 | 0.50 to 0.71 (the low end is the let-go) | 0.62 to 0.71 | 0.55-0.68 |
+| High | 1.000 | up to 1.06 | up to 1.07 | 0.92-1.04 |
+
+Enable off at 1.07 turns/s: duty 0 2 ms after the frame, wheel still 911 ms later.
+
+Transmitter switched off while driving ("last change" = the first of the identical frames that end the stream):
+
+| Run | Stick | Range | Wheel turns/s | Last change to duty 0 | Last frame to duty 0 | Duty 0 to still |
+|---|---|---|---|---|---|---|
+| 1 | half | high | 0.51 | 721 ms | 203 ms | 757 ms |
+| 2 | most of the way | low | 0.23 to 0.28 | 736 ms | 204 ms | 769 ms |
+| 3 | full | high | 1.05 | 742 ms | 203 ms | 865 ms |
+
+- Every run: `rx=lost`, stop code 10. At 1.05 turns/s about 0.78 turns ran on before duty 0 and about 0.4 turns of
+  braking: about 1.2 turns, about 0.6 m (FS-iA6B: about 1.5 m).
+- Armed at neutral, transmitter off, twice: recorded stop, the wheel did not move.
+- Transmitter back on with the stick held forward (twice): no motion until the stick came to neutral.
+- **The FS-i6X sends no frames at all until every switch is up**, so after a restart the enable is off and the range
+  is low.
+- Whole session, about 18 minutes: armed 6 min 12 s, wheel moving 55 s, 7 stops (all deliberate), 0 false stops.
+  100,383 frames, 0 bad, 0 dropped. Channel 14 lowest 1990. No loop fault.
+- Six transmitter-off runs and a 15-minute drive were planned; three runs and no long drive were done.
+
+### 10.3 Identical frames with the transmitter on (2026-12-20)
+
+From the raw frames logged on 2026-12-19 and 2026-12-20 (364,612 frames, transmitter on), the longest runs of
+byte-identical frames that ended in a changed frame:
+
+| Stick | Longest identical run |
+|---|---|
+| Neutral | 23.3 s |
+| Held part-way | 0.48 s |
+| Full stick | 2.67 s (1.7 s while driving at 16 turns/s) |
+
+A live run at full stick is longer than the receiver's 0.5 s tail, so a "same frame means lost" rule would stop a
+healthy drive. It was not built.
+
+### 10.4 Radio-to-USB handover (2026-12-19, v2.11; simulated wheel, real transmitter and receiver)
+
+- Handover switch on channel 6. Switch down: `v 0.3` from the PC was followed (`src=usb`).
+- Enable off: stop. Transmitter off: stop 202 ms after the last frame.
+- Stick held forward while USB drove: ignored. Switch back up with the stick still held: stop, and not re-armed until
+  the stick was centred.
+- `v` stopped coming: watchdog stop 1.0 s after the last `v`; re-armed with target 0.
+- v2.11b (2026-12-20, injected frames): the range switch holds USB `v`: `v 1.2` became 0.495 / 0.99 / 1.2 turns/s in
+  low / middle / high; `v 0.3` in low stayed 0.3.
+
+## 11. USB lines and the watchdog (2026-12-17 to 2026-12-20)
+
+Battery out, simulated wheel, except the last row of the lines table.
+
+### 11.1 Watchdog proof
+
+`v 0.3` on the simulated wheel, then status polls 10 times a second and no `k`: the wheel must stop after 1 s.
+
+| Date | Firmware | Boards | Stop after the last `v` | With `k` every 0.25 s |
+|---|---|---|---|---|
+| 2026-12-17 | v2.8 | board 2 and the four robot boards | 1.028, 1.031, 1.027, 1.026, 1.003 s | ran 5 s at +0.300 turns/s |
+| 2026-12-19 | v2.10b | the four robot boards | 1.03-1.033 s | |
+| 2026-12-19 | v2.11 | board 2 | 1.03 s | |
+| 2026-12-20 | v2.11b | board 2 | 1.03 s | |
+| 2026-12-20 | v2.12b | the four robot boards | pass on each | |
+
+A bare `v 0.3` typed into a terminal with nothing after it ran exactly 1.000 s (v2.8).
+
+### 11.2 Whole lines
+
+"Load" is the loop running (50 log lines a second) with `s` and `input` polled in turn 10 times a second.
+
+| Date | Firmware | Board | Test | Result |
+|---|---|---|---|---|
+| 2026-12-17 | v2.8 | robot boards | load | 15 of 141 `s` lines lost 15 bytes in the middle |
+| 2026-12-19 | v2.9 | board 2 | load, 150 s | `s` 750/750, `input` 750/750, `R` 302, `L` 7430: 0 torn, 0 missing |
+| 2026-12-19 | v2.9 | board 2 | port closed 10 s and reopened, 5 times (Windows) | first line whole and fresh 5 of 5 |
+| 2026-12-19 | v2.9 | board 2 | mostly idle, 33 min | **fault: 45 of about 750 `R` lines missing, 1 torn** |
+| 2026-12-19 | v2.10 | board 2 | idle 32 min, then port closed 90 s | 962/962 idle; but one write held the main loop 11.3 s while the port was closed. Not used |
+| 2026-12-19 | v2.10b | board 2 | idle 32 min | `R` 958/958, 0 missing, 0 torn; 45 arrived 2.0-2.2 s late |
+| 2026-12-19 | v2.10b | board 2 | load, 150 s | `s` 750/750, `input` 750/750, `R` 302, `L` 7413: 0 torn, 0 dropped; longest write 5.2 ms |
+| 2026-12-19 | v2.10b | board 2 | port closed 90 s and 150 s | longest write 5.2 ms; on reopening, about 8.6 KB at once: one cut piece, `R` lines up to about 70 s old, then live |
+| 2026-12-19 | v2.10b | each robot board | idle, 2 min | `R` 67/67, 0 torn |
+| 2026-12-19 | v2.11 | board 2 | load, 60 s | 0 torn of 300 `s`, 300 `input`, 122 `R`, 2899 `L`; 0 dropped |
+| 2026-12-20 | v2.11b | board 2 | load, 60 s | 0 torn, 0 dropped |
+| 2026-12-19 | v2.10b | board 2, real wheel, radio | 18-minute session | `R` 0 missing, 16 about 2 s late; 0 dropped |
+
+## 12. Measure this motor and the speed unlock (2026-12-19 and 2026-12-20)
+
+### 12.1 Measure this motor
+
+| | Simulated wheel (motor A's line), v2.11, 2026-12-19 | Motor B, v2.11b, 2026-12-20, from the page |
+|---|---|---|
+| Time | 12.0 s | 11.5 s |
+| Slope, counts/s per 1 % | F 36.2, R 36.2 | 64.4 (F 63.1, R 65.6) |
+| Start duty | 1.30 % both ways | 1.10 % both ways |
+| Zero-speed duty | F 0.96 %, R 0.98 % | F 0.96 %, R 0.86 % |
+| Proposed kp / ki / kv / d0 | 2.57 / 39.6 / 9.05 / 0.97 | 1.45 / 22.3 / 5.10 / 0.91 |
+| Compare with | set C: 2.6 / 40 / 9.1 / 0.95 | hand-scaled set (section 7): 1.55 / 23.8 / 5.45 / 0.78 |
+
+Motor B: wheel off the ground, pack not metered. Saved, then driven from the radio (range targets 0.33 / 0.66 /
+1.00 turns/s):
+
+| Range | Target | Measured set: mean / spread / first peak | Hand-scaled set (2026-12-19): mean / spread |
+|---|---|---|---|
+| Low, forward | 0.33 | 0.328 / 9.3 % / +19 % | 0.332 / 8.6 % |
+| Middle, forward | 0.66 | 0.661 / 7.7 % / +6 % | 0.676 / 7.2 % |
+| High, forward | 1.00 | 0.979 / 9.5 % / +8 % | 1.02 / 7.2 % |
+| High, reverse | 1.00 | 0.992 / 8.2 % / +13 % | 1.03 / 8.5 % |
+
+Spread is of the loop's 20 ms speed readings. Only one real motor has been measured.
+
+### 12.2 Speed unlock, battery out (v2.11, v2.11b)
+
+- Locked: `speed_max 5` refused; a saved cap of 20 % boots as 13 %, and the saved 20 is kept (v2.11b).
+- Unlocked: `speed_max 5` taken; the saved cap of 20 % boots as 20 %. Factory settings: locked again.
+
+### 12.3 Climb to 16 turns/s (motor B, v2.11b, 2026-12-20, over USB, pack not metered)
+
+Each step: ramp at 4 turns/s per s, hold 4 s, ramp down; then the same in reverse. "By position" is the speed from
+the count over the hold.
+
+| Target turns/s | Cap | Duty held | By position | Loop readings under 85 % of target | Counts |
+|---|---|---|---|---|---|
+| 3 | 23 % | 16 % | +2.1 % | 6 % | exact, 0 lost, 0 skipped |
+| 5 | 36 % | 27 % | +2.2 % | 9 % | exact |
+| 8 | 55 % | 42 % | +1.5 % | 14 % | exact |
+| 12 | 81 % | 62-68 % | +2.0 / +2.6 % | 17 / 11 % | exact |
+| 16 | 100 % | 82-87 % | +2.4 / +1.8 % | 21 / 14 % | exact |
+
+- No faults. First overshoot +4 % to +11 % at every step.
+- **16 turns/s is about 8.6 m/s of tread, free wheel.** Not run faster: by the motor's line, 20 turns/s would need
+  about 102 % duty, so this motor's top on this pack is about 19 turns/s (an estimate, not run).
+- The low readings came from a timing fault in the speed reading, fixed in v2.12 (section 13).
+
+Stops at 16 turns/s, radio, top speed 16, high range (v2.11b, before brake to stop):
+
+| Stop | Duty 0 after | Run-on after duty 0 | In all |
+|---|---|---|---|
+| Enable off | 2 ms after the switch frame | 2.5 turns, still in about 0.3 s | 2.5 turns |
+| Transmitter off | 707 ms after the last changed frame | 2.5 turns, still in about 0.3 s | about 14 turns (11.5 before duty 0), about 7 m |
+
+## 13. Firmware v2.12 to v2.12b on motor B (2026-12-20)
+
+Board 2, motor B, free wheel, pack not metered. Desk results for v2.12b: host tests 1702 passed, 0 failed; page
+tests 27 and 15 passed, 0 failed; app 1,195,002 bytes (60 % of the app slot).
+
+### 13.1 Speed by position
+
+Over the last 2.2 s of each hold, both ways, over USB. v2.12 has the same speed code as v2.12b.
+
+| Target turns/s | v2.12 | v2.11b (section 12.3) |
+|---|---|---|
+| 3 | +1.58 / +1.49 % | +2.1 % |
+| 8 | +1.15 / +1.03 % | +1.5 % |
+| 16 | +0.81 / +0.64 % | +2.4 / +1.8 % |
+| Loop readings of 0 | none | yes (the timing fault) |
+
+The 0.6 % to 1.6 % left comes from the loop, not the reading (see [known-issues.md](known-issues.md)).
+
+### 13.2 The controller's BRAKE input, pulsed
+
+From a steady speed over USB: duty 0, then BRAKE pulsed at a period and duty until the wheel was still. Time from
+duty 0 to still.
+
+From 5 turns/s (duty 0 alone: 1.1 s):
+
+| Period | 25 % | 45 % | 50 % | 75 % |
+|---|---|---|---|---|
+| 5 ms | 1.04 s | 0.89 s | 0.49 s | 0.41 s |
+| 20 ms | 1.10 s | | 0.83 s | 0.41 s |
+| 50 ms | | | | 0.49 s |
+| 100 ms | | | | 0.54 s |
+| 200 ms | | | | 0.51 s |
+
+From 8 turns/s (duty 0 alone: 1.62 s):
+
+| Period | 25 % | 45 % | 50 % | 75 % |
+|---|---|---|---|---|
+| 5 ms | | 0.83 s | | 0.41 s |
+| 100 ms | 1.23 s | | 1.32 s | 0.65 s |
+
+Full brake, 1 ms trace:
+
+| From | Still in | Duty 0 alone |
+|---|---|---|
+| 5 turns/s | 228 ms | 955 ms |
+| 8 turns/s | 227 ms | 1410 ms |
+
+- Nothing happens for about 160 ms, then the wheel stops within about 60 ms. The input acts 0.15 to 0.3 s after the
+  pin goes high.
+- Pulses act only by averaging, above about 45-50 % at a 5 ms period. **No period or duty brakes part-way.**
+- From 1.5 turns/s the pulses made no difference: the wheel stops in under 0.7 s anyway.
+- v2.12's 100 % setting did not brake (the S3's 14-bit PWM cannot hold the full-on value). From v2.12a 100 % is a
+  plain high: from 5 turns/s still in 0.40 s against 1.03 s with duty 0 alone.
+
+### 13.3 Slowing down from 16 turns/s
+
+Radio, top speed 16, high range; time from letting the stick go to still.
+
+| Firmware and setting | Forward | Back | Notes |
+|---|---|---|---|
+| v2.11b, `ramp_down` 12 turns/s per s (from 13.5 turns/s) | 1.0-1.3 s | | the loop briefly drove slightly in reverse |
+| v2.12, ramp only, `ramp_down_s 1.33` | 1.46-1.68 s (6 runs, both ways) | | 2-4 % reverse duty; no trips, no hunting |
+| v2.12a, `brake_stop_above 5` | 0.39-0.51 s (3 runs) | 0.45-0.48 s (3 runs) | duty 0 and full brake; no trips, no hunting |
+
+v2.12b changed only when the brake lets go early (after 150 ms of the stick back the wheel's way); its own recheck
+drives gave 4 brake stops from 10-16 turns/s.
+
+### 13.4 Driving checks and the runaway check
+
+| Firmware | Driving | Runaway trips |
+|---|---|---|
+| v2.11b | crawl reversals and quick slow-downs | 3 (a still wheel's lurch at a crawl start; two quick slow-downs) |
+| v2.12 | all three ranges, stick rocked quickly | 2 ("gaining" 58 counts/s against a limit of 49; "held" -142 against 139) |
+| v2.12a | crawl, middle and top ranges: 34 loops, 15 brake stops | 1 (the stick's spring-back let the brake go and restarted the wheel at a small target) |
+| v2.12b | all three ranges: 25 loops, 4 brake stops from 10-16 turns/s, full-stick let-gos and quick reversals | **0** |
+
+Replayed from the logs, the v2.11b trips do not trip under v2.12's rule, and the v2.12 trips do not trip under
+v2.12a's.
+
+### 13.5 The four robot boards (2026-12-20, battery out, USB only)
+
+Each flashed with v2.12b alone on USB, image verified, then: settings read back after a restart (all 62 as the
+defaults plus name, position, side and forward direction), speed unlock off, `brake_stop_above` off, default gains,
+cap 13 %, serial mode, simulated wheel off; watchdog proof passed; speed pin 0 edges at duty 0. The LED colour was
+checked by eye on one of them. None has driven a motor.
+
 ## Not measured
 
 - Torque, motor current, power, efficiency. No current sensor or force gauge was used.
 - Thermal capacity: the longest loaded run was 2 minutes, with a hand-held block.
-- Closed-loop speed above 3 turns/s (firmware limit). Loaded running at full speed.
-- Brake stops above 6.5 turns/s, or from 80 % and 100 % duty.
+- Closed-loop speed above 3 turns/s on any motor but motor B. Loaded running at any speed above 3 turns/s.
+- Any node driving a wheel on the ground. Four nodes together. The four robot boards on a motor.
+- Brake stops from above 6.5 turns/s on motor A. Any brake stop with a load. Heat in the controller after braking.
 - A real stall against the stall guard on the battery.
 - Anything on the node PCB (v1D is not assembled yet).
 - The light shield (designed, not fitted or tested).
-- The look-alike sensor modules.
-- Firmware v2 with a motor, controller, encoder or battery. A real pot, switches, receiver, BOOT button, LED. A
-  phone as the browser. A real weak Wi-Fi link. Wi-Fi range.
+- The look-alike sensor modules. Drum variant B under power.
+- "Measure this motor" on a second real motor.
+- Pot mode with a real pot and switches. Radio range, and a lost link by distance. A long drive to count rare false
+  radio stops. A real weak Wi-Fi link. Wi-Fi range.
+- The pack voltage on 2026-12-19 and 2026-12-20.

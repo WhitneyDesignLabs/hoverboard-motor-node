@@ -1,12 +1,15 @@
 """Build the setup page into the firmware: web/page.html -> gzip -> src/page_gz.h (Task 59).
 
-    python build_page.py            write src/page_gz.h
-    python build_page.py --check    exit 1 if src/page_gz.h is not built from the current page.html
+    C:\\Python38\\python.exe build_page.py            write src/page_gz.h
+    C:\\Python38\\python.exe build_page.py --check    exit 1 if src/page_gz.h is not built from the current page.html
+
+Both refuse a page that calls confirm(), alert() or prompt() (Task 73).
 
 The gzip has no timestamp or file name in it (mtime 0), so the same page always gives the same bytes. The header
 carries the SHA-256 of page.html, which --check compares. Stdlib only.
 """
 import gzip
+import re
 import hashlib
 import os
 import sys
@@ -34,8 +37,15 @@ def build():
     return raw, gz, sha, text
 
 
+POPUP = re.compile(rb"\b(confirm|alert|prompt)\s*\(")   # Task 73: a browser pop-up stops the page's heartbeat
+
+
 def main():
     raw, gz, sha, text = build()
+    bad = [raw[:m.start()].count(b"\n") + 1 for m in POPUP.finditer(raw)]
+    if bad:
+        print(f"web/page.html calls a browser pop-up (confirm/alert/prompt) on line(s) {bad}: not allowed (Task 73)")
+        sys.exit(1)
     if "--check" in sys.argv:
         have = open(OUT, encoding="utf-8").read() if os.path.exists(OUT) else ""
         ok = have == text
